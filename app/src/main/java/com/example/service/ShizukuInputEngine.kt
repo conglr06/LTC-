@@ -29,7 +29,7 @@ object ShizukuInputEngine {
 
     private const val TAG = "ShizukuInputEngine"
     const val REQ_CODE_SHIZUKU = 4109
-    private const val MAX_POINTERS = 10
+    private const val MAX_POINTERS = 16
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pointerLock = Any()
@@ -198,7 +198,7 @@ object ShizukuInputEngine {
     }
 
     private fun dispatchMotion(action: Int, downTime: Long, snapshot: List<Pair<Int, Pair<Float, Float>>>): Boolean {
-        if (snapshot.isEmpty() || !ensureInputManager()) return false
+        if (snapshot.isEmpty()) return false
         return runCatching {
             val count = snapshot.size
             val props = Array(count) { i ->
@@ -233,11 +233,19 @@ object ShizukuInputEngine {
                 InputDevice.SOURCE_TOUCHSCREEN,
                 0 // flags
             )
-            // Mode 0 = INJECT_INPUT_EVENT_MODE_ASYNC (non-blocking)
-            val res = if (injectParamCount == 2) {
-                injectMethod?.invoke(iInputManager, event, 0) as? Boolean ?: false
+            // Primary path: official Shizuku UserService running as uid=2000 shell
+            val svcResult = ShizukuUserServiceClient.injectMotion(event)
+            val res = if (svcResult != null) {
+                svcResult
+            } else if (ensureInputManager()) {
+                // Backup path: ShizukuBinderWrapper reflection
+                if (injectParamCount == 2) {
+                    injectMethod?.invoke(iInputManager, event, 0) as? Boolean ?: false
+                } else {
+                    injectMethod?.invoke(iInputManager, event, 0, -1) as? Boolean ?: false
+                }
             } else {
-                injectMethod?.invoke(iInputManager, event, 0, -1) as? Boolean ?: false
+                false
             }
             event.recycle()
             if (!res) {

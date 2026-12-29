@@ -39,6 +39,9 @@ class FreeFireKeyMapperController(
     private var activeScheme: KeymapScheme? = null
 
     @Volatile
+    private var nodesByKey: Map<String, List<ControlNode>> = emptyMap()
+
+    @Volatile
     private var aimLocked: Boolean = false // Starts in Cursor Mode so menus work right away
 
     @Volatile
@@ -74,13 +77,26 @@ class FreeFireKeyMapperController(
         private const val PTR_FIRE = 2
         private const val PTR_FREELOOK = 3
         private const val PTR_CURSOR_CLICK = 4
-        private val GENERIC_PTR_POOL = listOf(5, 6, 7)
+        private val GENERIC_PTR_POOL = (5..15).toList()
     }
 
     private val usedGenericPtrs = mutableSetOf<Int>()
 
     fun setScheme(scheme: KeymapScheme?) {
         activeScheme = scheme
+        nodesByKey = if (scheme == null) {
+            emptyMap()
+        } else {
+            val map = HashMap<String, MutableList<ControlNode>>()
+            for (node in scheme.controls) {
+                listOf(node.primaryKey, node.secondaryKey, node.cancelKey, node.gamepadButton).forEach { raw ->
+                    if (raw.isNotBlank()) {
+                        map.getOrPut(raw.uppercase()) { ArrayList() }.add(node)
+                    }
+                }
+            }
+            map
+        }
     }
 
     fun resetCursorToCenter() {
@@ -209,10 +225,8 @@ class FreeFireKeyMapperController(
             return
         }
 
-        // Match remaining nodes (TAP, REPEATED_TAP, SWIPE, SCRIPT, MOBA_SKILL)
-        val matched = scheme.controls.filter { node ->
-            matchesNodeKey(node, label)
-        }
+        // O(1) lookup supports hundreds or thousands of mapped buttons with zero lag
+        val matched = nodesByKey[label].orEmpty()
         for (node in matched) {
             when (node.type) {
                 ControlType.REPEATED_TAP -> {

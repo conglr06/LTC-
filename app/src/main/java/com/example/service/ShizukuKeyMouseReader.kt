@@ -44,7 +44,7 @@ class ShizukuKeyMouseReader(
                     delay(1200L)
                     continue
                 }
-                val proc = ShizukuInputEngine.runShellCommand(arrayOf("getevent", "-l"))
+                val proc = ShizukuInputEngine.runShellCommand(arrayOf("/system/bin/getevent", "-l"))
                 if (proc == null) {
                     KeyMapRuntimeBus.setReaderState(false, eventCount)
                     delay(1800L)

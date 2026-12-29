@@ -101,6 +101,7 @@ object PandaOverlayPanels {
     /** Panda-style compact 3-column tile picker for adding buttons directly on top of the game. */
     fun buildAddPalettePanel(
         ctx: Context,
+        currentCount: Int,
         onPick: (ControlType) -> Unit,
         onDismiss: () -> Unit
     ): View {
@@ -116,9 +117,9 @@ object PandaOverlayPanels {
             setPadding(0, 0, 0, dp(ctx, 8))
         }
         header.addView(TextView(ctx).apply {
-            text = "Thêm phím điều khiển"
+            text = "Thêm phím ($currentCount nút • không giới hạn)"
             setTextColor(colText)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
@@ -134,11 +135,16 @@ object PandaOverlayPanels {
             ControlType.SCRIPT,
             ControlType.MOBA_SKILL,
             ControlType.SWIPE,
-            ControlType.ZOOM
+            ControlType.ZOOM,
+            ControlType.MOBA_DPAD,
+            ControlType.EDGE_SCROLL,
+            ControlType.SCROLL,
+            ControlType.ROTATE,
+            ControlType.TILT
         )
 
         val scroll = ScrollView(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(ctx, 300), LinearLayout.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(dp(ctx, 300), dp(ctx, 250))
         }
         val gridCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
 
@@ -215,6 +221,7 @@ object PandaOverlayPanels {
         listenSecondary: Boolean,
         onSelectCaptureSlot: (isSecondary: Boolean) -> Unit,
         onNodeChanged: (ControlNode) -> Unit,
+        onDuplicate: (ControlNode) -> Unit,
         onDelete: (ControlNode) -> Unit,
         onDismiss: () -> Unit
     ): View {
@@ -353,6 +360,10 @@ object PandaOverlayPanels {
             gravity = Gravity.END
             setPadding(0, dp(ctx, 10), 0, 0)
         }
+        actions.addView(pillChip(ctx, "Nhân bản", colCyan) {
+            onDuplicate(current)
+            onDismiss()
+        })
         actions.addView(pillChip(ctx, "Xóa nút", colCrimson) {
             onDelete(current)
             onDismiss()

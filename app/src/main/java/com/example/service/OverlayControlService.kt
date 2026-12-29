@@ -37,6 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -57,6 +58,7 @@ class OverlayControlService : Service() {
     private var inputManager: InputManager? = null
 
     private var nodesLayer: FrameLayout? = null
+    private var staticCanvas: StaticNodesCanvasView? = null
     private var cursorView: MouseCursorView? = null
     private var toolbarView: View? = null
     private var toolbarParams: WindowManager.LayoutParams? = null
@@ -67,6 +69,7 @@ class OverlayControlService : Service() {
 
     private var schemeCollectJob: Job? = null
     private var statusCollectJob: Job? = null
+    private var fallbackReaderJob: Job? = null
 
     private var currentScheme: KeymapScheme? = null
     private var editMode = false
@@ -124,18 +127,26 @@ class OverlayControlService : Service() {
         )
         mapper = controller
 
-        keyReader = ShizukuKeyMouseReader(
-            onKey = { key, isDown ->
-                if (controller.onKeyBindCapture != null || !editMode) {
-                    controller.handleKey(key, isDown)
-                }
-            },
-            onMouseDelta = { dx, dy ->
-                if (!editMode) controller.handleMouseDelta(dx, dy)
-            },
-            onMouseWheel = { delta ->
-                if (!editMode) controller.handleMouseWheel(delta)
+        val keyDispatch: (String, Boolean) -> Unit = { key, isDown ->
+            if (controller.onKeyBindCapture != null || !editMode) {
+                controller.handleKey(key, isDown)
             }
+        }
+        val mouseDeltaDispatch: (Int, Int) -> Unit = { dx, dy ->
+            if (!liveOtgMouseConnected) {
+                liveOtgMouseConnected = true
+                KeyMapRuntimeBus.setOtgMouseConnected(true)
+            }
+            if (!editMode) controller.handleMouseDelta(dx, dy)
+        }
+        val wheelDispatch: (Int) -> Unit = { delta ->
+            if (!editMode) controller.handleMouseWheel(delta)
+        }
+
+        keyReader = ShizukuKeyMouseReader(
+            onKey = keyDispatch,
+            onMouseDelta = mouseDeltaDispatch,
+            onMouseWheel = wheelDispatch
         )
     }
 
@@ -175,7 +186,7 @@ class OverlayControlService : Service() {
             if (loaded != null) KeyMapRuntimeBus.setActiveScheme(loaded)
             attachOrRefreshOverlays()
             mapper?.resetCursorToCenter()
-            keyReader?.start()
+            startPrivilegedInputEngine()
         }
 
         schemeCollectJob?.cancel()
@@ -206,6 +217,36 @@ class OverlayControlService : Service() {
         }
 
         return START_STICKY
+    }
+
+    /** Primary: Official Shizuku UserService direct binary /dev/input reader. Backup: getevent -l. */
+    private fun startPrivilegedInputEngine() {
+        val controller = mapper ?: return
+        val bound = ShizukuUserServiceClient.bind(
+            context = this,
+            onKey = { key, isDown ->
+                if (controller.onKeyBindCapture != null || !editMode) {
+                    controller.handleKey(key, isDown)
+                }
+            },
+            onMouseDelta = { dx, dy ->
+                if (!liveOtgMouseConnected) {
+                    liveOtgMouseConnected = true
+                    KeyMapRuntimeBus.setOtgMouseConnected(true)
+                }
+                if (!editMode) controller.handleMouseDelta(dx, dy)
+            },
+            onMouseWheel = { delta ->
+                if (!editMode) controller.handleMouseWheel(delta)
+            }
+        )
+        fallbackReaderJob?.cancel()
+        fallbackReaderJob = scope.launch {
+            if (bound) delay(2500L)
+            if (!ShizukuUserServiceClient.isBound()) {
+                keyReader?.start()
+            }
+        }
     }
 
     private fun refreshOtgMouseState() {
@@ -308,14 +349,41 @@ class OverlayControlService : Service() {
 
     private fun renderNodes() {
         val frame = nodesLayer ?: return
-        frame.removeAllViews()
-        val scheme = currentScheme ?: return
+        val scheme = currentScheme
+        if (scheme == null || (!scheme.showOverlayControls && !editMode)) {
+            frame.removeAllViews()
+            staticCanvas = null
+            frame.setBackgroundColor(Color.TRANSPARENT)
+            return
+        }
 
-        if (!scheme.showOverlayControls && !editMode) return
+        // Play Mode: draw hundreds/thousands of nodes smoothly in a single Canvas View
+        if (!editMode) {
+            frame.setBackgroundColor(Color.TRANSPARENT)
+            var canvasView = staticCanvas
+            if (canvasView == null || canvasView.parent !== frame) {
+                frame.removeAllViews()
+                canvasView = StaticNodesCanvasView(this)
+                frame.addView(
+                    canvasView,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                )
+                staticCanvas = canvasView
+            }
+            canvasView.setScheme(scheme)
+            return
+        }
+
+        // Edit Mode: interactive draggable node badges
+        staticCanvas = null
+        frame.removeAllViews()
 
         val (screenW, screenH) = screenSizePx()
         val shortSide = minOf(screenW, screenH).toFloat()
-        frame.setBackgroundColor(if (editMode) Color.parseColor("#44070B10") else Color.TRANSPARENT)
+        frame.setBackgroundColor(Color.parseColor("#44070B10"))
 
         scheme.controls.forEach { node ->
             if (!node.showOnOverlay && !editMode) return@forEach
@@ -503,6 +571,7 @@ class OverlayControlService : Service() {
                 showPopup(
                     PandaOverlayPanels.buildAddPalettePanel(
                         ctx = this,
+                        currentCount = currentScheme?.controls?.size ?: 0,
                         onPick = { addNewNode(it) },
                         onDismiss = { dismissPopup() }
                     )
@@ -562,6 +631,19 @@ class OverlayControlService : Service() {
                     updateNodeInScheme(updated)
                     renderNodes()
                 },
+                onDuplicate = { src ->
+                    val s = currentScheme ?: return@buildKeyBindEditorPanel
+                    val copy = src.copy(
+                        id = UUID.randomUUID().toString(),
+                        x = (src.x + 5f).coerceIn(5f, 95f),
+                        y = (src.y + 5f).coerceIn(6f, 94f)
+                    )
+                    currentScheme = s.copy(controls = s.controls + copy)
+                    selectedNodeId = copy.id
+                    mapper?.setScheme(currentScheme)
+                    persistCurrentScheme(silent = true)
+                    renderNodes()
+                },
                 onDelete = { toDelete ->
                     val s = currentScheme ?: return@buildKeyBindEditorPanel
                     currentScheme = s.copy(controls = s.controls.filterNot { it.id == toDelete.id })
@@ -579,6 +661,15 @@ class OverlayControlService : Service() {
     }
 
     private fun openSettingsPanel() {
+        val diag = ShizukuUserServiceClient.getDiagnostics()
+        val combinedErr = buildString {
+            val baseErr = KeyMapRuntimeBus.engineError.value
+            if (!baseErr.isNullOrBlank()) append(baseErr)
+            if (!diag.isNullOrBlank()) {
+                if (isNotEmpty()) append(" | ")
+                append(diag)
+            }
+        }.ifBlank { null }
         showPopup(
             PandaOverlayPanels.buildSettingsPanel(
                 ctx = this,
@@ -587,7 +678,7 @@ class OverlayControlService : Service() {
                 readerActive = liveReaderActive,
                 otgMouseConnected = liveOtgMouseConnected,
                 eventCount = KeyMapRuntimeBus.readerEventCount.value,
-                engineError = KeyMapRuntimeBus.engineError.value,
+                engineError = combinedErr,
                 onSchemeChanged = { updated ->
                     currentScheme = updated
                     mapper?.setScheme(updated)
@@ -635,14 +726,19 @@ class OverlayControlService : Service() {
 
     private fun addNewNode(type: ControlType) {
         val scheme = currentScheme ?: return
+        val total = scheme.controls.size
         val count = scheme.controls.count { it.type == type }
-        val offset = (count % 5) * 5f
+        val col = total % 8
+        val row = (total / 8) % 6
+        val layer = ((total / 48) % 4) * 1.6f
+        val newX = (14f + col * 10.2f + layer).coerceIn(6f, 94f)
+        val newY = (18f + row * 12.5f + layer).coerceIn(8f, 92f)
         val newNode = ControlNode(
             id = UUID.randomUUID().toString(),
             type = type,
             label = if (count == 0) type.shortTitle else "${type.shortTitle} ${count + 1}",
-            x = (50f + offset).coerceIn(15f, 85f),
-            y = (50f + offset).coerceIn(18f, 82f),
+            x = newX,
+            y = newY,
             radius = type.defaultRadius,
             primaryKey = when (type) {
                 ControlType.TAP -> listOf("E", "R", "F", "C", "V", "1", "2", "3").getOrElse(count) { "T" }
@@ -790,7 +886,9 @@ class OverlayControlService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        fallbackReaderJob?.cancel()
         inputManager?.unregisterInputDeviceListener(deviceListener)
+        ShizukuUserServiceClient.unbind()
         keyReader?.stop(); keyReader = null
         mapper?.releaseAll(); mapper = null
         dismissPopup()

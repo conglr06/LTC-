@@ -130,9 +130,11 @@ object PermissionUtils {
         for (id in im.inputDeviceIds) {
             val dev = im.getInputDevice(id) ?: continue
             if (dev.isVirtual) continue
-            if ((dev.sources and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) {
-                return true
-            }
+            val src = dev.sources
+            val isMouseSrc = (src and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
+                (src and InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE
+            val isTouchpad = (src and InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD
+            if (isMouseSrc && !isTouchpad) return true
         }
         return false
     }
