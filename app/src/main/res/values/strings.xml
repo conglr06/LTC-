@@ -1,0 +1,64 @@
+<resources>
+    <string name="app_name">KeyMap Studio</string>
+
+    <!-- Bottom / Rail Navigation -->
+    <string name="nav_games">Game</string>
+    <string name="nav_editor">Chỉnh phím</string>
+    <string name="nav_playtest">Thử nghiệm</string>
+    <string name="nav_schemes">Sơ đồ</string>
+    <string name="nav_macros">Macro</string>
+
+    <!-- Common Actions -->
+    <string name="action_save">Lưu</string>
+    <string name="action_saved">Đã lưu</string>
+    <string name="action_cancel">Hủy</string>
+    <string name="action_delete">Xóa</string>
+    <string name="action_duplicate">Nhân bản</string>
+    <string name="action_rename">Đổi tên</string>
+    <string name="action_export">Xuất JSON</string>
+    <string name="action_import">Nhập JSON</string>
+    <string name="action_reset">Đặt lại</string>
+    <string name="action_undo">Hoàn tác</string>
+    <string name="action_redo">Làm lại</string>
+    <string name="action_add">Thêm</string>
+    <string name="action_close">Đóng</string>
+    <string name="action_clear">Xóa sạch</string>
+    <string name="action_create">Tạo mới</string>
+    <string name="action_apply">Áp dụng</string>
+    <string name="action_pick_image">Ảnh nền game</string>
+    <string name="action_grid">Lưới căn</string>
+    <string name="action_snap">Bắt dính</string>
+    <string name="action_overlay_toggle">Hiển thị phím</string>
+    <string name="action_orientation">Xoay khung</string>
+
+    <!-- Editor Strings -->
+    <string name="editor_toolbox_title">Công cụ điều khiển</string>
+    <string name="editor_opacity_label">Độ mờ lớp phủ</string>
+    <string name="editor_properties_title">Cài đặt nâng cao</string>
+    <string name="editor_hint_drag">Kéo thả để đặt vị trí • Chạm để gán phím • Nhấn bánh răng để tinh chỉnh</string>
+    <string name="editor_empty_title">Sơ đồ chưa có phím nào</string>
+    <string name="editor_empty_body">Mở Công cụ điều khiển để thêm Tap Spot, D-Pad, Aim &amp; Shoot hoặc MOBA Skill Pad lên khung game.</string>
+    <string name="editor_press_key">Nhấn phím vật lý hoặc chọn bên dưới…</string>
+
+    <!-- Playtest Strings -->
+    <string name="playtest_title">Sân tập Playtest</string>
+    <string name="playtest_subtitle">Thử nghiệm trực tiếp bằng phím/chuột/tay cầm ngoài hoặc chạm mô phỏng</string>
+    <string name="playtest_log_title">Nhật ký sự kiện cảm ứng</string>
+    <string name="playtest_log_empty">Chưa có sự kiện nào. Nhấn phím đã gán hoặc chạm vào nút trên khung.</string>
+    <string name="playtest_input_ready">Sẵn sàng nhận phím cứng (USB / Bluetooth)</string>
+
+    <!-- Schemes Strings -->
+    <string name="schemes_hero_title">Trung tâm Sơ đồ</string>
+    <string name="schemes_hero_subtitle">Quản lý cấu hình điều khiển phong cách BlueStacks 5</string>
+    <string name="schemes_new">Tạo sơ đồ mới</string>
+    <string name="schemes_active_badge">Đang dùng</string>
+
+    <!-- Macros Strings -->
+    <string name="macros_title">Macro &amp; Kịch bản</string>
+    <string name="macros_record">Ghi Macro</string>
+    <string name="macros_stop_record">Dừng ghi</string>
+    <string name="macros_play">Chạy thử</string>
+    <string name="macros_empty_title">Chưa có Macro nào</string>
+    <string name="macros_empty_body">Nhấn Ghi Macro để lưu lại chuỗi thao tác hoặc tạo kịch bản lệnh thủ công.</string>
+    <string name="macros_compliance_note">Macro chạy trực tiếp qua Shizuku để bơm thao tác chạm/vuốt xuyên app mà không cần quyền Trợ năng.</string>
+</resources>

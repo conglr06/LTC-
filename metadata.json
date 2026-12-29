@@ -1,0 +1,6 @@
+{
+  "name": "KeyMap Studio",
+  "description": "Trình chỉnh sửa phím tắt và ánh xạ điều khiển phong cách BlueStacks 5 cho Android với mô phỏng trực tiếp, Macro/Script và xuất/nhập JSON.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
