@@ -104,7 +104,7 @@ interface KeymapDao {
 
 @Database(
     entities = [SchemeEntity::class, MacroEntity::class, GameAppEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class KeymapDatabase : RoomDatabase() {

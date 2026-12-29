@@ -68,16 +68,19 @@ class FreeFireKeyMapperController(
     @Volatile
     private var cursorClickDown = false
 
+    @Volatile
+    private var adsActive = false
+
     private val pointerLock = Any()
 
-    // Dedicated pointer slots (0..9) for zero interference between simultaneous actions
+    // Dedicated pointer slots (0..4) for core controls; generic keys allocate dynamically from 5+
     companion object {
         private const val PTR_DPAD = 0
         private const val PTR_AIM = 1
         private const val PTR_FIRE = 2
         private const val PTR_FREELOOK = 3
         private const val PTR_CURSOR_CLICK = 4
-        private val GENERIC_PTR_POOL = (5..15).toList()
+        private const val FIRST_GENERIC_PTR = 5
     }
 
     private val usedGenericPtrs = mutableSetOf<Int>()
@@ -215,14 +218,28 @@ class FreeFireKeyMapperController(
             return
         }
 
-        // Handle RMB (ADS / Scope) when bound on AIM_PAN_SHOOT or a dedicated node
-        if (label == "RMB" && aimNode?.secondaryKey.equals("RMB", ignoreCase = true)) {
-            val (px, py) = nodeToPx(aimNode!!)
-            // Slight right offset so ADS doesn't overlap exact fire button if user hasn't placed a separate ADS spot
-            val adsX = (px + getScreenSize().first * 0.08f).coerceIn(12f, getScreenSize().first - 12f)
-            if (isDown) handleNodeDown("aim_ads", adsX, py)
-            else handleNodeUp("aim_ads")
-            return
+        // Handle RMB (ADS / Scope) in Aim Mode: always engages ADS sensitivity multiplier + optional tap node
+        if (label == "RMB" && aimLocked) {
+            adsActive = isDown
+            val rmbNode = scheme.controls.firstOrNull {
+                it.type != ControlType.AIM_PAN_SHOOT &&
+                    (it.primaryKey.equals("RMB", ignoreCase = true) ||
+                        it.secondaryKey.equals("RMB", ignoreCase = true))
+            }
+            if (rmbNode != null) {
+                val (px, py) = nodeToPx(rmbNode)
+                if (isDown) handleNodeDown("rmb_ads", px, py)
+                else handleNodeUp("rmb_ads")
+                KeyMapRuntimeBus.setLastDispatchedAction(if (isDown) "Ngắm ADS [RMB]" else null)
+                return
+            } else if (aimNode?.secondaryKey.equals("RMB", ignoreCase = true)) {
+                val (px, py) = nodeToPx(aimNode!!)
+                val adsX = (px + getScreenSize().first * 0.08f).coerceIn(12f, getScreenSize().first - 12f)
+                if (isDown) handleNodeDown("aim_ads", adsX, py)
+                else handleNodeUp("aim_ads")
+                KeyMapRuntimeBus.setLastDispatchedAction(if (isDown) "Ngắm ADS [RMB]" else null)
+                return
+            }
         }
 
         // O(1) lookup supports hundreds or thousands of mapped buttons with zero lag
@@ -289,14 +306,23 @@ class FreeFireKeyMapperController(
             return
         }
 
-        // 3. Aim/Pan/Shoot Mode: infinite 360° camera look drag anchored at AIM_PAN_SHOOT node
-        val sensX = (aimNode?.sensitivityX ?: 1.4f).coerceIn(0.25f, 5f) * 1.85f
-        val sensY = (aimNode?.sensitivityY ?: 1.1f).coerceIn(0.25f, 5f) * 1.65f
+        // 3. GG Mouse Pro 3-style Aim/Pan/Shoot Mode: smooth acceleration + ADS scaling + 360° auto-recenter
+        val mag = sqrt((dx * dx + dy * dy).toFloat())
+        val accelLevel = KeyMapRuntimeBus.mouseAccel.value.coerceIn(0, 10)
+        val accelFactor = 1f + (mag / 18f).coerceAtMost(1.25f) * (accelLevel * 0.08f)
+        val adsMult = if (adsActive) KeyMapRuntimeBus.adsSensMultiplier.value.coerceIn(0.25f, 1.5f) else 1.0f
+
+        val nodeMultX = (aimNode?.sensitivityX ?: 1.0f).coerceIn(0.25f, 3.0f)
+        val nodeMultY = (aimNode?.sensitivityY ?: 1.0f).coerceIn(0.25f, 3.0f)
+        val sensX = KeyMapRuntimeBus.aimSensX.value.coerceIn(0.2f, 4.0f) * nodeMultX * accelFactor * adsMult * 1.45f
+        val sensY = KeyMapRuntimeBus.aimSensY.value.coerceIn(0.2f, 4.0f) * nodeMultY * accelFactor * adsMult * 1.32f
+
         val anchorX = w * ((aimNode?.x ?: 69f) / 100f)
         val anchorY = h * ((aimNode?.y ?: 46f) / 100f)
 
-        val marginX = w * 0.08f
-        val marginY = h * 0.10f
+        // Generous inner safe zone prevents bezel drop during fast 180° turns or upward headshot drags
+        val marginX = w * 0.16f
+        val marginY = h * 0.18f
 
         if (!aimPointerActive) {
             aimX = anchorX
@@ -306,7 +332,6 @@ class FreeFireKeyMapperController(
         if (aimPointerActive) {
             val nextX = aimX + dx * sensX
             val nextY = aimY + dy * sensY
-            // Auto-recenter when virtual finger nears screen edge so 360° turning never stops
             if (nextX < marginX || nextX > w - marginX || nextY < marginY || nextY > h - marginY) {
                 ShizukuInputEngine.pointerUp(PTR_AIM)
                 aimX = anchorX
@@ -339,6 +364,7 @@ class FreeFireKeyMapperController(
         aimPointerActive = false
         dpadActive = false
         cursorClickDown = false
+        adsActive = false
         repeatJobs.values.forEach { it.cancel() }
         repeatJobs.clear()
         scriptJob?.cancel()
@@ -350,6 +376,7 @@ class FreeFireKeyMapperController(
     }
 
     private fun releaseCameraAndCursorPointers() {
+        adsActive = false
         if (aimPointerActive) {
             aimPointerActive = false
             ShizukuInputEngine.pointerUp(PTR_AIM)
@@ -410,11 +437,16 @@ class FreeFireKeyMapperController(
 
     private fun handleNodeDown(key: String, px: Float, py: Float) {
         val ptrId = synchronized(pointerLock) {
-            heldNodePointers[key] ?: GENERIC_PTR_POOL.firstOrNull { !usedGenericPtrs.contains(it) }?.also {
-                usedGenericPtrs.add(it)
-                heldNodePointers[key] = it
+            heldNodePointers[key] ?: run {
+                var candidate = FIRST_GENERIC_PTR
+                while (usedGenericPtrs.contains(candidate)) {
+                    candidate++
+                }
+                usedGenericPtrs.add(candidate)
+                heldNodePointers[key] = candidate
+                candidate
             }
-        } ?: 7
+        }
         ShizukuInputEngine.pointerDown(ptrId, px, py)
     }
 
@@ -433,7 +465,7 @@ class FreeFireKeyMapperController(
         val intervalMs = (1000f / node.tapsPerSec.coerceIn(2f, 25f)).toLong().coerceAtLeast(40L)
         repeatJobs[node.id] = scope.launch {
             while (true) {
-                ShizukuInputEngine.tryInjectTap(px, py, durationMs = (intervalMs / 2).coerceAtLeast(22L), pointerId = 7)
+                ShizukuInputEngine.tryInjectTap(px, py, durationMs = (intervalMs / 2).coerceAtLeast(22L))
                 delay(intervalMs)
             }
         }
@@ -473,7 +505,7 @@ class FreeFireKeyMapperController(
                     "tap" -> {
                         val tx = parts.getOrNull(1)?.toFloatOrNull() ?: node.x
                         val ty = parts.getOrNull(2)?.toFloatOrNull() ?: node.y
-                        ShizukuInputEngine.tryInjectTap(w * tx / 100f, h * ty / 100f, 38L, pointerId = 7)
+                        ShizukuInputEngine.tryInjectTap(w * tx / 100f, h * ty / 100f, 38L)
                     }
                     "wait" -> {
                         val ms = parts.getOrNull(1)?.toLongOrNull() ?: 60L
@@ -488,7 +520,7 @@ class FreeFireKeyMapperController(
                         ShizukuInputEngine.tryInjectSwipe(
                             w * x1 / 100f, h * y1 / 100f,
                             w * x2 / 100f, h * y2 / 100f,
-                            dur, pointerId = 7
+                            dur
                         )
                     }
                 }

@@ -107,6 +107,10 @@ class OverlayControlService : Service() {
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         KeyMapRuntimeBus.setCursorSpeed(prefs.getFloat(KEY_CURSOR_SPEED, 1.65f))
+        KeyMapRuntimeBus.setAimSensX(prefs.getFloat(KEY_AIM_SENS_X, 1.35f))
+        KeyMapRuntimeBus.setAimSensY(prefs.getFloat(KEY_AIM_SENS_Y, 1.20f))
+        KeyMapRuntimeBus.setMouseAccel(prefs.getInt(KEY_MOUSE_ACCEL, 6))
+        KeyMapRuntimeBus.setAdsSensMultiplier(prefs.getFloat(KEY_ADS_MULT, 0.65f))
 
         createNotificationChannel()
         ShizukuInputEngine.init()
@@ -691,10 +695,57 @@ class OverlayControlService : Service() {
                     KeyMapRuntimeBus.setMappingEnabled(nowEnabled)
                     openSettingsPanel()
                 },
+                onAimSensXChanged = { v ->
+                    KeyMapRuntimeBus.setAimSensX(v)
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit().putFloat(KEY_AIM_SENS_X, v).apply()
+                },
+                onAimSensYChanged = { v ->
+                    KeyMapRuntimeBus.setAimSensY(v)
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit().putFloat(KEY_AIM_SENS_Y, v).apply()
+                },
+                onMouseAccelChanged = { v ->
+                    KeyMapRuntimeBus.setMouseAccel(v)
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit().putInt(KEY_MOUSE_ACCEL, v).apply()
+                },
+                onAdsMultChanged = { v ->
+                    KeyMapRuntimeBus.setAdsSensMultiplier(v)
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit().putFloat(KEY_ADS_MULT, v).apply()
+                },
                 onCursorSpeedChanged = { speed ->
                     KeyMapRuntimeBus.setCursorSpeed(speed)
                     getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                         .edit().putFloat(KEY_CURSOR_SPEED, speed).apply()
+                },
+                onApplySensitivityPreset = { x, y, accel, ads ->
+                    KeyMapRuntimeBus.setAimSensX(x)
+                    KeyMapRuntimeBus.setAimSensY(y)
+                    KeyMapRuntimeBus.setMouseAccel(accel)
+                    KeyMapRuntimeBus.setAdsSensMultiplier(ads)
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                        .putFloat(KEY_AIM_SENS_X, x)
+                        .putFloat(KEY_AIM_SENS_Y, y)
+                        .putInt(KEY_MOUSE_ACCEL, accel)
+                        .putFloat(KEY_ADS_MULT, ads)
+                        .apply()
+                    Toast.makeText(this, "Đã áp dụng mức nhạy mới", Toast.LENGTH_SHORT).show()
+                    openSettingsPanel()
+                },
+                onClearAllNodes = {
+                    val s = currentScheme ?: return@buildSettingsPanel
+                    mapper?.releaseAll()
+                    selectedNodeId = null
+                    val cleared = s.copy(controls = emptyList(), updatedAt = System.currentTimeMillis())
+                    currentScheme = cleared
+                    mapper?.setScheme(cleared)
+                    KeyMapRuntimeBus.setActiveScheme(cleared)
+                    persistCurrentScheme(silent = true)
+                    renderNodes()
+                    Toast.makeText(this, "Đã xóa hết nút (0)", Toast.LENGTH_SHORT).show()
+                    openSettingsPanel()
                 },
                 onDismiss = {
                     persistCurrentScheme(silent = true)
@@ -740,6 +791,8 @@ class OverlayControlService : Service() {
             x = newX,
             y = newY,
             radius = type.defaultRadius,
+            sensitivityX = 1.0f,
+            sensitivityY = 1.0f,
             primaryKey = when (type) {
                 ControlType.TAP -> listOf("E", "R", "F", "C", "V", "1", "2", "3").getOrElse(count) { "T" }
                 ControlType.MOBA_SKILL -> listOf("Q", "W", "E", "R").getOrElse(count) { "U" }
@@ -913,5 +966,9 @@ class OverlayControlService : Service() {
         private const val NOTIFICATION_ID = 5021
         private const val PREFS_NAME = "keymap_prefs"
         private const val KEY_CURSOR_SPEED = "cursor_speed"
+        private const val KEY_AIM_SENS_X = "aim_sens_x"
+        private const val KEY_AIM_SENS_Y = "aim_sens_y"
+        private const val KEY_MOUSE_ACCEL = "mouse_accel"
+        private const val KEY_ADS_MULT = "ads_mult"
     }
 }

@@ -33,6 +33,48 @@ class ShizukuKeyMouseReader(
     @Volatile
     private var eventCount = 0L
 
+    @Volatile
+    private var allowedOtgPaths: Set<String> = emptySet()
+
+    private fun refreshOtgAllowlist() {
+        val found = HashSet<String>()
+        val proc = ShizukuInputEngine.runShellCommand(arrayOf("/system/bin/getevent", "-p")) ?: return
+        runCatching {
+            var curPath: String? = null
+            var curName = ""
+            var curBus = ""
+            var curLoc = ""
+            fun flushCurrent() {
+                val p = curPath ?: return
+                val lower = curName.lowercase()
+                val blocked = BLOCKED_INTERNAL_KEYWORDS.any { lower.contains(it) }
+                val isUsb = curBus == "0003" || curLoc.lowercase().startsWith("usb-")
+                if (!blocked && isUsb) found.add(p)
+            }
+            BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
+                while (true) {
+                    val line = br.readLine() ?: break
+                    val t = line.trim()
+                    when {
+                        t.startsWith("add device ") -> {
+                            flushCurrent()
+                            curPath = t.substringAfter(':').trim()
+                            curName = ""
+                            curBus = ""
+                            curLoc = ""
+                        }
+                        t.startsWith("bus:") -> curBus = t.substringAfter("bus:").trim().split(' ').firstOrNull().orEmpty().lowercase()
+                        t.startsWith("name:") -> curName = t.substringAfter("name:").trim().trim('"')
+                        t.startsWith("location:") -> curLoc = t.substringAfter("location:").trim().trim('"')
+                    }
+                }
+            }
+            flushCurrent()
+        }
+        runCatching { proc.destroy() }
+        allowedOtgPaths = found
+    }
+
     fun start() {
         if (running) return
         running = true
@@ -44,6 +86,7 @@ class ShizukuKeyMouseReader(
                     delay(1200L)
                     continue
                 }
+                refreshOtgAllowlist()
                 val proc = ShizukuInputEngine.runShellCommand(arrayOf("/system/bin/getevent", "-l"))
                 if (proc == null) {
                     KeyMapRuntimeBus.setReaderState(false, eventCount)
@@ -53,6 +96,13 @@ class ShizukuKeyMouseReader(
                 activeProcess = proc
                 KeyMapRuntimeBus.setReaderState(true, eventCount)
                 KeyMapRuntimeBus.setEngineError(null)
+
+                val watchJob = launch {
+                    while (isActive && running) {
+                        delay(2000L)
+                        refreshOtgAllowlist()
+                    }
+                }
 
                 val errJob = launch {
                     runCatching {
@@ -81,12 +131,13 @@ class ShizukuKeyMouseReader(
                             val trimmed = line.trim()
                             if (trimmed.isEmpty()) continue
 
-                            // Example line:
-                            // /dev/input/event4: EV_KEY       KEY_W                DOWN
-                            // /dev/input/event5: EV_REL       REL_X                fffffffc
-                            // /dev/input/event5: EV_SYN       SYN_REPORT           00000000
                             val colonIdx = trimmed.indexOf(':')
-                            val payload = if (colonIdx >= 0) trimmed.substring(colonIdx + 1).trim() else trimmed
+                            if (colonIdx < 0) continue
+                            val devPath = trimmed.substring(0, colonIdx).trim()
+                            // Strictly ignore internal phone keys, touchscreen, and virtual devices
+                            if (!allowedOtgPaths.contains(devPath)) continue
+
+                            val payload = trimmed.substring(colonIdx + 1).trim()
                             val parts = payload.split(WHITESPACE_REGEX)
                             if (parts.size < 3) continue
 
@@ -147,6 +198,7 @@ class ShizukuKeyMouseReader(
                         KeyMapRuntimeBus.setEngineError("Bộ đọc phím dừng: ${t.javaClass.simpleName}")
                     }
                 } finally {
+                    watchJob.cancel()
                     errJob.cancel()
                     runCatching { proc.destroy() }
                     if (activeProcess === proc) activeProcess = null
@@ -240,5 +292,9 @@ class ShizukuKeyMouseReader(
     companion object {
         private const val TAG = "ShizukuKeyMouseReader"
         private val WHITESPACE_REGEX = Regex("\\s+")
+        private val BLOCKED_INTERNAL_KEYWORDS = listOf(
+            "virtual", "uinput", "touch", "goodix", "fts", "synaptics", "fingerprint",
+            "fpc", "gpio", "qpnp", "pon", "power", "hall", "headset", "jack", "sensor", "accel"
+        )
     }
 }

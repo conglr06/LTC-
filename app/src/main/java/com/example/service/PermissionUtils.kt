@@ -92,7 +92,20 @@ object PermissionUtils {
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
-    /** Returns concise label of connected OTG/Bluetooth keyboard, mouse, or gamepad, or null if none. */
+    private val BLOCKED_DEVICE_KEYWORDS = listOf(
+        "virtual", "uinput", "touch", "goodix", "fts", "synaptics", "fingerprint",
+        "fpc", "gpio", "qpnp", "pon", "power", "hall", "headset", "jack", "sensor", "accel"
+    )
+
+    private fun isExternalPhysicalDevice(dev: InputDevice): Boolean {
+        if (dev.isVirtual) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !dev.isExternal) return false
+        val nameLower = dev.name.orEmpty().lowercase()
+        if (BLOCKED_DEVICE_KEYWORDS.any { nameLower.contains(it) }) return false
+        return true
+    }
+
+    /** Returns concise label of connected external USB/OTG keyboard, mouse, or gamepad, or null if none. */
     fun getConnectedOtgSummary(context: Context): String? {
         val im = context.getSystemService(Context.INPUT_SERVICE) as? InputManager ?: return null
         var hasKeyboard = false
@@ -100,14 +113,17 @@ object PermissionUtils {
         var hasGamepad = false
         for (id in im.inputDeviceIds) {
             val dev = im.getInputDevice(id) ?: continue
-            if (dev.isVirtual) continue
+            if (!isExternalPhysicalDevice(dev)) continue
             val src = dev.sources
             if ((src and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD &&
                 dev.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
             ) {
                 hasKeyboard = true
             }
-            if ((src and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) {
+            val isMouseSrc = (src and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
+                (src and InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE
+            val isTouchpad = (src and InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD
+            if (isMouseSrc && !isTouchpad) {
                 hasMouse = true
             }
             if ((src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
@@ -117,19 +133,19 @@ object PermissionUtils {
             }
         }
         val parts = buildList {
-            if (hasKeyboard) add("Bàn phím")
-            if (hasMouse) add("Chuột")
-            if (hasGamepad) add("Tay cầm")
+            if (hasKeyboard) add("Bàn phím OTG")
+            if (hasMouse) add("Chuột OTG")
+            if (hasGamepad) add("Tay cầm OTG")
         }
         return if (parts.isEmpty()) null else parts.joinToString(" + ")
     }
 
-    /** Returns true only when a real physical USB/OTG/BT mouse is connected (ignores virtual devices). */
+    /** Returns true only when a genuine external USB/OTG mouse is connected (ignores virtual & built-in devices). */
     fun hasConnectedOtgMouse(context: Context): Boolean {
         val im = context.getSystemService(Context.INPUT_SERVICE) as? InputManager ?: return false
         for (id in im.inputDeviceIds) {
             val dev = im.getInputDevice(id) ?: continue
-            if (dev.isVirtual) continue
+            if (!isExternalPhysicalDevice(dev)) continue
             val src = dev.sources
             val isMouseSrc = (src and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
                 (src and InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE

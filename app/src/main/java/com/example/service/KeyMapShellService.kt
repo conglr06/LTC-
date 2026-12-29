@@ -68,6 +68,15 @@ class KeyMapShellService : IKeyMapShellService.Stub {
         notifyStatus()
     }
 
+    private val activeStreams = java.util.concurrent.ConcurrentHashMap<String, FileInputStream>()
+    private val allowedGeteventPaths = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    @Volatile
+    private var hotplugThread: Thread? = null
+
+    @Volatile
+    private var lastOtgNames: String = ""
+
     override fun startReader() {
         if (running.getAndSet(true)) {
             notifyStatus()
@@ -75,39 +84,134 @@ class KeyMapShellService : IKeyMapShellService.Stub {
         }
         lastError = ""
         openedDeviceCount = 0
+        lastOtgNames = ""
+        activeStreams.clear()
+        allowedGeteventPaths.clear()
 
-        val eventFiles = runCatching {
-            File("/dev/input").listFiles()
-                ?.filter { it.name.startsWith("event") && it.canRead() }
-                ?.sortedBy { it.name }
-                .orEmpty()
-        }.getOrDefault(emptyList())
-
+        val initial = scanExternalOtgEventFiles()
         var started = 0
-        for (file in eventFiles) {
-            val stream = runCatching { FileInputStream(file) }.getOrNull() ?: continue
-            started++
-            val t = Thread({ readBinaryEventStream(file.name, stream) }, "km-ev-${file.name}").apply {
-                isDaemon = true
-                priority = Thread.MAX_PRIORITY - 1
-                start()
-            }
-            threads.add(t)
+        for ((file, devLabel) in initial) {
+            if (openAndStartBinaryReader(file, devLabel)) started++
         }
 
-        if (started > 0) {
+        if (started > 0 || canListReadableEventNodes()) {
+            readerMode = if (started > 0) "OTG USB trực tiếp ($started cổng)" else "Chờ cắm cáp OTG USB…"
             openedDeviceCount = started
-            readerMode = "Trực tiếp /dev/input ($started cổng)"
             notifyStatus()
+            startHotplugWatcher()
         } else {
-            // Fallback: run /system/bin/getevent -l directly inside uid=2000 shell
-            readerMode = "getevent -l"
+            // Fallback: run /system/bin/getevent -l inside uid=2000 shell with strict USB OTG allowlist
+            readerMode = "getevent -l (chỉ OTG USB)"
             val t = Thread({ runGeteventFallback() }, "km-getevent").apply {
                 isDaemon = true
                 start()
             }
             threads.add(t)
         }
+    }
+
+    private fun canListReadableEventNodes(): Boolean = runCatching {
+        File("/dev/input").listFiles()?.any { it.name.startsWith("event") && it.canRead() } == true
+    }.getOrDefault(false)
+
+    private fun startHotplugWatcher() {
+        hotplugThread = Thread({
+            while (running.get()) {
+                runCatching {
+                    val found = scanExternalOtgEventFiles()
+                    val foundNames = found.map { it.first.name }.toSet()
+                    // Drop unplugged devices
+                    val toRemove = activeStreams.keys.filter { it !in foundNames }
+                    for (name in toRemove) {
+                        runCatching { activeStreams.remove(name)?.close() }
+                    }
+                    // Open newly plugged external USB OTG devices
+                    for ((file, label) in found) {
+                        if (!activeStreams.containsKey(file.name)) {
+                            openAndStartBinaryReader(file, label)
+                        }
+                    }
+                    val count = activeStreams.size
+                    val namesSummary = found.map { it.second }.distinct().take(2).joinToString(" + ")
+                    if (count != openedDeviceCount || namesSummary != lastOtgNames) {
+                        openedDeviceCount = count
+                        lastOtgNames = namesSummary
+                        readerMode = if (count > 0) {
+                            "OTG ngoài ($count cổng: $namesSummary)"
+                        } else {
+                            "Chờ cắm cáp OTG USB…"
+                        }
+                        notifyStatus()
+                    }
+                }
+                runCatching { Thread.sleep(1500L) }
+            }
+        }, "km-otg-watch").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun openAndStartBinaryReader(file: File, devLabel: String): Boolean {
+        val stream = runCatching { FileInputStream(file) }.getOrNull() ?: return false
+        activeStreams[file.name] = stream
+        allowedGeteventPaths.add(file.absolutePath)
+        val t = Thread({ readBinaryEventStream(file.name, stream) }, "km-ev-${file.name}").apply {
+            isDaemon = true
+            priority = Thread.MAX_PRIORITY - 1
+            start()
+        }
+        threads.add(t)
+        openedDeviceCount = activeStreams.size
+        if (lastOtgNames.isBlank()) lastOtgNames = devLabel
+        return true
+    }
+
+    /**
+     * Strictly discovers ONLY genuine external USB OTG input event nodes (mouse/keyboard/gamepad).
+     * Rejects internal touchscreen, power/volume buttons, fingerprint, headset jack, sensors,
+     * Bluetooth, and all virtual/uinput devices.
+     */
+    private fun scanExternalOtgEventFiles(): List<Pair<File, String>> {
+        val result = ArrayList<Pair<File, String>>()
+        val files = runCatching {
+            File("/dev/input").listFiles()
+                ?.filter { it.name.startsWith("event") && it.canRead() }
+                ?.sortedBy { it.name }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+
+        for (file in files) {
+            val label = checkExternalUsbOtgDevice(file.name) ?: continue
+            result.add(file to label)
+        }
+        return result
+    }
+
+    private fun checkExternalUsbOtgDevice(eventName: String): String? {
+        val sysBase = File("/sys/class/input/$eventName/device")
+        val busType = runCatching { File(sysBase, "id/bustype").readText().trim().lowercase() }.getOrNull()
+        val devName = runCatching { File(sysBase, "name").readText().trim() }.getOrNull().orEmpty()
+        val phys = runCatching { File(sysBase, "phys").readText().trim().lowercase() }.getOrNull().orEmpty()
+        val canonical = runCatching { sysBase.canonicalPath.lowercase() }.getOrNull().orEmpty()
+
+        // Must NOT be virtual / uinput / internal phone hardware
+        if (canonical.contains("/virtual/") || canonical.contains("/uinput")) return null
+        val lowerName = devName.lowercase()
+        val isBlockedInternal = BLOCKED_INTERNAL_KEYWORDS.any { lowerName.contains(it) }
+        if (isBlockedInternal) return null
+
+        // Strictly accept ONLY BUS_USB ("0003") external OTG hardware (wired USB / USB hub / 2.4GHz USB dongle)
+        if (busType != null) {
+            if (busType != "0003") return null
+            return devName.ifBlank { "USB OTG" }
+        }
+
+        // If bustype unreadable, require explicit USB path/phys signature — never allow unknown internal nodes
+        if (canonical.contains("/usb") || phys.startsWith("usb-")) {
+            return devName.ifBlank { "USB OTG" }
+        }
+        return null
     }
 
     private fun readBinaryEventStream(devName: String, stream: FileInputStream) {
@@ -170,14 +274,74 @@ class KeyMapShellService : IKeyMapShellService.Stub {
                 lastError = "$devName: ${t.javaClass.simpleName}"
                 Log.w(TAG, "Event stream $devName ended", t)
             }
+        } finally {
+            activeStreams.remove(devName)
+            allowedGeteventPaths.remove("/dev/input/$devName")
+            openedDeviceCount = activeStreams.size
+            if (running.get()) notifyStatus()
         }
+    }
+
+    /** Parses `getevent -p` (uid=2000) to build strict external USB OTG allowlist. */
+    private fun refreshGeteventOtgAllowlist() {
+        val found = HashSet<String>()
+        runCatching {
+            val proc = Runtime.getRuntime().exec(arrayOf("/system/bin/getevent", "-p"))
+            var curPath: String? = null
+            var curName = ""
+            var curBus = ""
+            var curLoc = ""
+            fun flushCurrent() {
+                val p = curPath ?: return
+                val lowerName = curName.lowercase()
+                val blocked = BLOCKED_INTERNAL_KEYWORDS.any { lowerName.contains(it) }
+                val isUsb = curBus == "0003" || curLoc.lowercase().startsWith("usb-")
+                if (!blocked && isUsb) {
+                    found.add(p)
+                }
+            }
+            BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
+                while (true) {
+                    val line = br.readLine() ?: break
+                    val t = line.trim()
+                    when {
+                        t.startsWith("add device ") -> {
+                            flushCurrent()
+                            curPath = t.substringAfter(':').trim()
+                            curName = ""
+                            curBus = ""
+                            curLoc = ""
+                        }
+                        t.startsWith("bus:") -> curBus = t.substringAfter("bus:").trim().split(' ').firstOrNull().orEmpty().lowercase()
+                        t.startsWith("name:") -> curName = t.substringAfter("name:").trim().trim('"')
+                        t.startsWith("location:") -> curLoc = t.substringAfter("location:").trim().trim('"')
+                    }
+                }
+            }
+            flushCurrent()
+            proc.destroy()
+        }
+        allowedGeteventPaths.clear()
+        allowedGeteventPaths.addAll(found)
+        openedDeviceCount = found.size
     }
 
     private fun runGeteventFallback() {
         try {
+            refreshGeteventOtgAllowlist()
+            val watcher = Thread({
+                while (running.get()) {
+                    runCatching { Thread.sleep(2000L) }
+                    if (running.get()) {
+                        refreshGeteventOtgAllowlist()
+                        notifyStatus()
+                    }
+                }
+            }, "km-ge-watch").apply { isDaemon = true; start() }
+            threads.add(watcher)
+
             val proc = Runtime.getRuntime().exec(arrayOf("/system/bin/getevent", "-l"))
             geteventProcess = proc
-            openedDeviceCount = 1
             notifyStatus()
 
             val errThread = Thread {
@@ -205,7 +369,12 @@ class KeyMapShellService : IKeyMapShellService.Stub {
                     val trimmed = raw.trim()
                     if (trimmed.isEmpty()) continue
                     val colon = trimmed.indexOf(':')
-                    val payload = if (colon >= 0) trimmed.substring(colon + 1).trim() else trimmed
+                    if (colon < 0) continue
+                    val devPath = trimmed.substring(0, colon).trim()
+                    // STRICT OTG ONLY: reject every event not coming from an external USB OTG device
+                    if (!allowedGeteventPaths.contains(devPath)) continue
+
+                    val payload = trimmed.substring(colon + 1).trim()
                     val parts = payload.split(wsRegex)
                     if (parts.size < 3) continue
                     val type = parts[0]
@@ -256,6 +425,11 @@ class KeyMapShellService : IKeyMapShellService.Stub {
 
     override fun stopReader() {
         running.set(false)
+        hotplugThread?.interrupt()
+        hotplugThread = null
+        activeStreams.values.forEach { runCatching { it.close() } }
+        activeStreams.clear()
+        allowedGeteventPaths.clear()
         runCatching { geteventProcess?.destroy() }
         geteventProcess = null
         threads.forEach { runCatching { it.interrupt() } }
@@ -385,5 +559,9 @@ class KeyMapShellService : IKeyMapShellService.Stub {
         private const val REL_X = 0
         private const val REL_Y = 1
         private const val REL_WHEEL = 8
+        private val BLOCKED_INTERNAL_KEYWORDS = listOf(
+            "virtual", "uinput", "touch", "goodix", "fts", "synaptics", "fingerprint",
+            "fpc", "gpio", "qpnp", "pon", "power", "hall", "headset", "jack", "sensor", "accel"
+        )
     }
 }

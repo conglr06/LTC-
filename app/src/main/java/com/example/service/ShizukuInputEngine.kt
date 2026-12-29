@@ -23,18 +23,18 @@ import java.lang.reflect.Method
 
 /**
  * Multi-touch cross-app touch injector and shell process bridge powered by Shizuku (uid=2000).
- * Tracks up to 10 simultaneous virtual fingers so WASD + Aim + Fire + Jump work concurrently.
+ * Dynamically tracks active virtual fingers without an artificial app-side cap
+ * (simultaneous touch capacity depends on the device's Android kernel / touchscreen).
  */
 object ShizukuInputEngine {
 
     private const val TAG = "ShizukuInputEngine"
     const val REQ_CODE_SHIZUKU = 4109
-    private const val MAX_POINTERS = 16
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pointerLock = Any()
 
-    // Active simultaneous virtual fingers keyed by logical pointerId (0..9)
+    // Active simultaneous virtual fingers keyed by logical pointerId (allocated dynamically)
     private val activePointers = LinkedHashMap<Int, Pair<Float, Float>>()
     private var gestureDownTime: Long = 0L
 
@@ -258,9 +258,18 @@ object ShizukuInputEngine {
         }.getOrDefault(false)
     }
 
-    /** Multi-touch finger down for a logical pointerId (0..9). */
+    /** Finds the lowest unused non-negative pointerId starting at [minId]. */
+    fun nextFreePointerId(minId: Int = 5): Int = synchronized(pointerLock) {
+        var candidate = minId.coerceAtLeast(0)
+        while (activePointers.containsKey(candidate)) {
+            candidate++
+        }
+        candidate
+    }
+
+    /** Multi-touch finger down for a dynamic logical pointerId. */
     fun pointerDown(pointerId: Int, px: Float, py: Float): Boolean {
-        val id = pointerId.coerceIn(0, MAX_POINTERS - 1)
+        val id = pointerId.coerceAtLeast(0)
         val (action, downTime, snapshot) = synchronized(pointerLock) {
             val wasEmpty = activePointers.isEmpty()
             if (wasEmpty) {
@@ -280,9 +289,9 @@ object ShizukuInputEngine {
         return dispatchMotion(action, downTime, snapshot)
     }
 
-    /** Multi-touch finger move for an already active pointerId (0..9). */
+    /** Multi-touch finger move for an already active dynamic pointerId. */
     fun pointerMove(pointerId: Int, px: Float, py: Float): Boolean {
-        val id = pointerId.coerceIn(0, MAX_POINTERS - 1)
+        val id = pointerId.coerceAtLeast(0)
         val (downTime, snapshot) = synchronized(pointerLock) {
             if (!activePointers.containsKey(id)) return false
             activePointers[id] = px to py
@@ -291,9 +300,9 @@ object ShizukuInputEngine {
         return dispatchMotion(MotionEvent.ACTION_MOVE, downTime, snapshot)
     }
 
-    /** Multi-touch finger up for a logical pointerId (0..9). */
+    /** Multi-touch finger up for an active dynamic pointerId. */
     fun pointerUp(pointerId: Int): Boolean {
-        val id = pointerId.coerceIn(0, MAX_POINTERS - 1)
+        val id = pointerId.coerceAtLeast(0)
         val payload = synchronized(pointerLock) {
             if (!activePointers.containsKey(id)) return false
             val listBefore = activePointers.entries.map { it.key to it.value }
@@ -318,11 +327,12 @@ object ShizukuInputEngine {
         }
     }
 
-    fun tryInjectTap(px: Float, py: Float, durationMs: Long = 40L, pointerId: Int = 8): Boolean {
-        if (!pointerDown(pointerId, px, py)) return false
+    fun tryInjectTap(px: Float, py: Float, durationMs: Long = 40L, pointerId: Int = -1): Boolean {
+        val id = if (pointerId >= 0) pointerId else nextFreePointerId(minId = 5)
+        if (!pointerDown(id, px, py)) return false
         scope.launch {
             delay(durationMs.coerceIn(18L, 400L))
-            pointerUp(pointerId)
+            pointerUp(id)
         }
         return true
     }
@@ -333,18 +343,19 @@ object ShizukuInputEngine {
         x2: Float,
         y2: Float,
         durationMs: Long = 160L,
-        pointerId: Int = 7
+        pointerId: Int = -1
     ): Boolean {
-        if (!pointerDown(pointerId, x1, y1)) return false
+        val id = if (pointerId >= 0) pointerId else nextFreePointerId(minId = 5)
+        if (!pointerDown(id, x1, y1)) return false
         scope.launch {
             val steps = (durationMs / 14L).toInt().coerceIn(4, 24)
             val stepDelay = (durationMs / steps).coerceAtLeast(8L)
             for (i in 1..steps) {
                 val t = i.toFloat() / steps.toFloat()
-                pointerMove(pointerId, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
+                pointerMove(id, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
                 delay(stepDelay)
             }
-            pointerUp(pointerId)
+            pointerUp(id)
         }
         return true
     }

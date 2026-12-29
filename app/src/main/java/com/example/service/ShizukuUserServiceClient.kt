@@ -110,7 +110,7 @@ object ShizukuUserServiceClient {
                 .daemon(false)
                 .processNameSuffix("kmshell")
                 .debuggable(false)
-                .version(1)
+                .version(2)
                 .tag("keymap_shell_svc")
             userArgs = args
             Shizuku.bindUserService(args, connection)

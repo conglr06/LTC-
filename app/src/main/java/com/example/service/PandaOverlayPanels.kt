@@ -381,7 +381,7 @@ object PandaOverlayPanels {
         return root
     }
 
-    /** Panda-style compact Overlay Settings Card with live opacity, cursor speed, aim sensitivity & diagnostics. */
+    /** GG Mouse Pro 3-style scrollable Overlay Settings Card with sensitivity X/Y, acceleration, ADS, presets & USB OTG status. */
     fun buildSettingsPanel(
         ctx: Context,
         scheme: KeymapScheme?,
@@ -392,23 +392,29 @@ object PandaOverlayPanels {
         engineError: String?,
         onSchemeChanged: (KeymapScheme) -> Unit,
         onToggleMapping: () -> Unit,
+        onAimSensXChanged: (Float) -> Unit,
+        onAimSensYChanged: (Float) -> Unit,
+        onMouseAccelChanged: (Int) -> Unit,
+        onAdsMultChanged: (Float) -> Unit,
         onCursorSpeedChanged: (Float) -> Unit,
+        onApplySensitivityPreset: (x: Float, y: Float, accel: Int, ads: Float) -> Unit,
+        onClearAllNodes: () -> Unit,
         onDismiss: () -> Unit
     ): View {
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(ctx, 14), dp(ctx, 12), dp(ctx, 14), dp(ctx, 12))
             background = panelBackground(ctx, colCyan)
-            layoutParams = LinearLayout.LayoutParams(dp(ctx, 300), LinearLayout.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(dp(ctx, 316), LinearLayout.LayoutParams.WRAP_CONTENT)
         }
 
         val header = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(ctx, 8))
+            setPadding(0, 0, 0, dp(ctx, 6))
         }
         header.addView(TextView(ctx).apply {
-            text = "Cài đặt KeyMap"
+            text = "Cài đặt & Chỉnh nhạy"
             setTextColor(colText)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = Typeface.DEFAULT_BOLD
@@ -417,6 +423,16 @@ object PandaOverlayPanels {
         header.addView(pillChip(ctx, "✕", colMuted) { onDismiss() })
         root.addView(header)
 
+        val scroll = ScrollView(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(ctx, 270)
+            )
+        }
+        val body = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
         // Quick toggle chips row
         val toggleRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -424,6 +440,7 @@ object PandaOverlayPanels {
         }
         val showOverlay = scheme?.showOverlayControls ?: true
         val mappingOn = KeyMapRuntimeBus.mappingEnabled.value
+        val nodeCount = scheme?.controls?.size ?: 0
         toggleRow.addView(
             pillChip(
                 ctx = ctx,
@@ -442,11 +459,130 @@ object PandaOverlayPanels {
                 strokeColor = if (mappingOn) colEmerald else colCrimson
             ) { onToggleMapping() }
         )
-        root.addView(toggleRow)
+        body.addView(toggleRow)
+
+        val clearRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(ctx, 8))
+        }
+        clearRow.addView(
+            pillChip(
+                ctx = ctx,
+                label = if (nodeCount > 0) "Xóa hết nút ($nodeCount → 0)" else "Đang trống (0 nút)",
+                textColor = if (nodeCount > 0) colCrimson else colMuted,
+                strokeColor = if (nodeCount > 0) colCrimson else colOutline
+            ) {
+                if (nodeCount > 0) onClearAllNodes()
+            }
+        )
+        body.addView(clearRow)
+
+        // One-tap GG Mouse Pro 3 sensitivity presets
+        body.addView(TextView(ctx).apply {
+            text = "Mức nhạy gợi ý (GG Mouse Pro)"
+            setTextColor(colText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(ctx, 2), 0, dp(ctx, 5))
+        })
+        val presetRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(ctx, 4))
+        }
+        presetRow.addView(pillChip(ctx, "Êm", colCyan) {
+            onApplySensitivityPreset(1.00f, 0.90f, 4, 0.55f)
+        })
+        presetRow.addView(pillChip(ctx, "Free Fire (Chuẩn)", colEmerald, colCardActive, colEmerald) {
+            onApplySensitivityPreset(1.35f, 1.20f, 6, 0.65f)
+        })
+        presetRow.addView(pillChip(ctx, "Nhanh (Kéo tâm)", colAmber) {
+            onApplySensitivityPreset(1.85f, 1.70f, 8, 0.80f)
+        })
+        body.addView(presetRow)
+
+        // Global Aim Sensitivity X
+        val sensX = KeyMapRuntimeBus.aimSensX.value
+        body.addView(
+            buildLabeledSeek(
+                ctx = ctx,
+                title = "Nhạy ngang (X - xoay trái/phải)",
+                valueText = String.format(Locale.US, "%.2fx", sensX),
+                progress = ((sensX - 0.2f) / 3.8f * 100).toInt().coerceIn(0, 100),
+                accent = colAmber
+            ) { p, tv ->
+                val v = 0.2f + (p / 100f) * 3.8f
+                tv.text = String.format(Locale.US, "%.2fx", v)
+                onAimSensXChanged(v)
+            }
+        )
+
+        // Global Aim Sensitivity Y
+        val sensY = KeyMapRuntimeBus.aimSensY.value
+        body.addView(
+            buildLabeledSeek(
+                ctx = ctx,
+                title = "Nhạy dọc (Y - kéo tâm lên)",
+                valueText = String.format(Locale.US, "%.2fx", sensY),
+                progress = ((sensY - 0.2f) / 3.8f * 100).toInt().coerceIn(0, 100),
+                accent = colAmber
+            ) { p, tv ->
+                val v = 0.2f + (p / 100f) * 3.8f
+                tv.text = String.format(Locale.US, "%.2fx", v)
+                onAimSensYChanged(v)
+            }
+        )
+
+        // Mouse Acceleration (0..10)
+        val accel = KeyMapRuntimeBus.mouseAccel.value
+        body.addView(
+            buildLabeledSeek(
+                ctx = ctx,
+                title = "Gia tốc chuột (gợi ý: 6–8)",
+                valueText = "$accel / 10",
+                progress = (accel * 10).coerceIn(0, 100),
+                accent = colViolet
+            ) { p, tv ->
+                val v = ((p + 5) / 10).coerceIn(0, 10)
+                tv.text = "$v / 10"
+                onMouseAccelChanged(v)
+            }
+        )
+
+        // Scoped / ADS Sensitivity multiplier (RMB)
+        val ads = KeyMapRuntimeBus.adsSensMultiplier.value
+        body.addView(
+            buildLabeledSeek(
+                ctx = ctx,
+                title = "Nhạy khi ngắm ADS (giữ RMB)",
+                valueText = String.format(Locale.US, "%.0f%%", ads * 100f),
+                progress = ((ads - 0.25f) / 1.25f * 100).toInt().coerceIn(0, 100),
+                accent = colEmerald
+            ) { p, tv ->
+                val v = 0.25f + (p / 100f) * 1.25f
+                tv.text = String.format(Locale.US, "%.0f%%", v * 100f)
+                onAdsMultChanged(v)
+            }
+        )
+
+        // OTG cursor speed slider
+        val curSpeed = KeyMapRuntimeBus.cursorSpeed.value
+        body.addView(
+            buildLabeledSeek(
+                ctx = ctx,
+                title = "Tốc độ con trỏ chuột (khi mở F1)",
+                valueText = String.format(Locale.US, "%.2fx", curSpeed),
+                progress = ((curSpeed - 0.6f) / 2.9f * 100).toInt().coerceIn(0, 100),
+                accent = colCyan
+            ) { p, tv ->
+                val v = 0.6f + (p / 100f) * 2.9f
+                tv.text = String.format(Locale.US, "%.2fx", v)
+                onCursorSpeedChanged(v)
+            }
+        )
 
         // Overlay opacity slider
         val opacity = scheme?.overlayOpacity ?: 0.85f
-        root.addView(
+        body.addView(
             buildLabeledSeek(
                 ctx = ctx,
                 title = "Độ mờ phím",
@@ -457,22 +593,6 @@ object PandaOverlayPanels {
                 val v = 0.1f + (p / 100f) * 0.9f
                 tv.text = "${(v * 100).toInt()}%"
                 if (scheme != null) onSchemeChanged(scheme.copy(overlayOpacity = v))
-            }
-        )
-
-        // OTG cursor speed slider
-        val curSpeed = KeyMapRuntimeBus.cursorSpeed.value
-        root.addView(
-            buildLabeledSeek(
-                ctx = ctx,
-                title = "Tốc độ con trỏ chuột OTG",
-                valueText = String.format(Locale.US, "%.2fx", curSpeed),
-                progress = ((curSpeed - 0.6f) / 2.9f * 100).toInt().coerceIn(0, 100),
-                accent = colAmber
-            ) { p, tv ->
-                val v = 0.6f + (p / 100f) * 2.9f
-                tv.text = String.format(Locale.US, "%.2fx", v)
-                onCursorSpeedChanged(v)
             }
         )
 
@@ -493,26 +613,34 @@ object PandaOverlayPanels {
         }
         val statusColor = if (shizukuReady && readerActive) colEmerald else colAmber
         statusBox.addView(TextView(ctx).apply {
-            text = "Shizuku: ${if (shizukuReady) "OK" else "Chưa bật"} • OTG Chuột: ${if (otgMouseConnected) "Đã cắm" else "Chưa cắm"}"
+            text = "Shizuku: ${if (shizukuReady) "OK" else "Chưa bật"} • OTG ngoài: ${if (otgMouseConnected) "Đã cắm" else "Chưa cắm"}"
             setTextColor(statusColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.DEFAULT_BOLD
         })
         statusBox.addView(TextView(ctx).apply {
-            text = "Bộ đọc phím: ${if (readerActive) "Đang chạy ($eventCount sự kiện)" else "Đang chờ"} • Nhấn F1 ẩn/hiện chuột"
+            text = "Chỉ nhận cáp OTG ngoài (USB) • Bỏ qua phím ảo máy"
+            setTextColor(colCyan)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.8f)
+            setPadding(0, dp(ctx, 2), 0, 0)
+        })
+        statusBox.addView(TextView(ctx).apply {
+            text = "Bộ đọc: ${if (readerActive) "Đang chạy ($eventCount sự kiện)" else "Đang chờ OTG"} • F1 ẩn/hiện chuột"
             setTextColor(colMuted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.8f)
             setPadding(0, dp(ctx, 2), 0, 0)
         })
         if (!engineError.isNullOrBlank()) {
             statusBox.addView(TextView(ctx).apply {
-                text = "Lỗi: $engineError"
+                text = "Chi tiết: $engineError"
                 setTextColor(colCrimson)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.8f)
                 setPadding(0, dp(ctx, 3), 0, 0)
             })
         }
-        root.addView(statusBox)
+        body.addView(statusBox)
+        scroll.addView(body)
+        root.addView(scroll)
         return root
     }
 

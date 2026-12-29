@@ -55,6 +55,22 @@ object KeyMapRuntimeBus {
     private val _cursorSpeed = MutableStateFlow(1.65f)
     val cursorSpeed: StateFlow<Float> = _cursorSpeed.asStateFlow()
 
+    /** GG Mouse Pro 3-style global horizontal aim sensitivity (0.2x..4.0x). */
+    private val _aimSensX = MutableStateFlow(1.35f)
+    val aimSensX: StateFlow<Float> = _aimSensX.asStateFlow()
+
+    /** GG Mouse Pro 3-style global vertical aim / headshot drag sensitivity (0.2x..4.0x). */
+    private val _aimSensY = MutableStateFlow(1.20f)
+    val aimSensY: StateFlow<Float> = _aimSensY.asStateFlow()
+
+    /** Smooth velocity acceleration curve (0 = linear, 6–8 = Free Fire sweet spot, 10 = max). */
+    private val _mouseAccel = MutableStateFlow(6)
+    val mouseAccel: StateFlow<Int> = _mouseAccel.asStateFlow()
+
+    /** Scoped / ADS sensitivity multiplier engaged automatically while holding RMB in Aim Mode. */
+    private val _adsSensMultiplier = MutableStateFlow(0.65f)
+    val adsSensMultiplier: StateFlow<Float> = _adsSensMultiplier.asStateFlow()
+
     fun setOverlayRunning(running: Boolean) { _overlayRunning.value = running }
     fun setMappingEnabled(enabled: Boolean) { _mappingEnabled.value = enabled }
     fun setActiveScheme(scheme: KeymapScheme?) { _activeScheme.value = scheme }
@@ -73,4 +89,8 @@ object KeyMapRuntimeBus {
     fun setEngineError(error: String?) { _engineError.value = error }
     fun setOtgMouseConnected(connected: Boolean) { _otgMouseConnected.value = connected }
     fun setCursorSpeed(speed: Float) { _cursorSpeed.value = speed.coerceIn(0.6f, 3.5f) }
+    fun setAimSensX(sens: Float) { _aimSensX.value = sens.coerceIn(0.2f, 4.0f) }
+    fun setAimSensY(sens: Float) { _aimSensY.value = sens.coerceIn(0.2f, 4.0f) }
+    fun setMouseAccel(accel: Int) { _mouseAccel.value = accel.coerceIn(0, 10) }
+    fun setAdsSensMultiplier(mult: Float) { _adsSensMultiplier.value = mult.coerceIn(0.25f, 1.5f) }
 }
