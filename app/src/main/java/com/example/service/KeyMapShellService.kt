@@ -487,8 +487,66 @@ class KeyMapShellService : IKeyMapShellService.Stub {
         }.getOrDefault(false)
     }
 
+    @Volatile
+    private var passThroughActive: Boolean = false
+
+    override fun setTouchPassThrough(enabled: Boolean, packageName: String?): Boolean {
+        val settingVal = if (enabled) "0" else "2"
+        val dcVal = if (enabled) "false" else "true"
+        val okGlobal = runShellBool(arrayOf("/system/bin/settings", "put", "global", "block_untrusted_touches", settingVal))
+        runShellBool(
+            arrayOf(
+                "/system/bin/cmd",
+                "device_config",
+                "put",
+                "window_manager",
+                "enable_untrusted_touches_blocking",
+                dcVal
+            )
+        )
+        if (enabled && !packageName.isNullOrBlank()) {
+            // Restrict packageName strictly to valid Android identifier characters
+            val safePkg = packageName.trim()
+            if (safePkg.matches(Regex("[a-zA-Z0-9._]+"))) {
+                runShellBool(arrayOf("/system/bin/appops", "set", safePkg, "SYSTEM_ALERT_WINDOW", "allow"))
+            }
+        }
+        val actual = readUntrustedTouchesDisabled()
+        passThroughActive = if (enabled) (actual || okGlobal) else !actual
+        if (!passThroughActive && enabled) {
+            lastError = "Chưa tắt được chặn chạm xuyên lớp phủ"
+        } else if (enabled) {
+            if (lastError.contains("chặn chạm xuyên")) lastError = ""
+        }
+        notifyStatus()
+        return passThroughActive
+    }
+
+    override fun isTouchPassThroughEnabled(): Boolean {
+        val actual = readUntrustedTouchesDisabled()
+        passThroughActive = actual
+        return actual
+    }
+
+    private fun readUntrustedTouchesDisabled(): Boolean {
+        return runCatching {
+            val proc = Runtime.getRuntime().exec(arrayOf("/system/bin/settings", "get", "global", "block_untrusted_touches"))
+            val out = BufferedReader(InputStreamReader(proc.inputStream)).use { it.readLine()?.trim() }.orEmpty()
+            proc.waitFor()
+            out == "0"
+        }.getOrDefault(false)
+    }
+
+    private fun runShellBool(cmd: Array<String>): Boolean {
+        return runCatching {
+            val proc = Runtime.getRuntime().exec(cmd)
+            proc.waitFor() == 0
+        }.getOrDefault(false)
+    }
+
     override fun getDiagnostics(): String {
-        return "UID=${Process.myUid()} • $readerMode • mở=$openedDeviceCount" +
+        val pt = if (passThroughActive) "xuyên=BẬT" else "xuyên=TẮT"
+        return "UID=${Process.myUid()} • $readerMode • mở=$openedDeviceCount • $pt" +
             if (lastError.isNotBlank()) " • $lastError" else ""
     }
 

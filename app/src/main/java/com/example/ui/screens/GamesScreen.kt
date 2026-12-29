@@ -217,7 +217,8 @@ fun GamesScreen(
                     if (!shizukuGranted) {
                         CompactPermRow(
                             icon = Icons.Outlined.Bolt,
-                            label = "Shizuku (chạm xuyên app)",
+                            label = "Shizuku (chạm xuyên lớp phủ & OTG)",
+                            subtitle = "Cho phép bấm xuyên qua lớp phủ phím vào game",
                             actionLabel = if (shizukuRunning) "Cấp quyền" else "Bật Shizuku",
                             onClick = onRequestShizuku,
                             tag = "perm_shizuku_btn"

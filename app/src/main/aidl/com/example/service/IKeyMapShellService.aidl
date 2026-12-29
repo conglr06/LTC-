@@ -8,6 +8,8 @@ interface IKeyMapShellService {
     void startReader();
     void stopReader();
     boolean injectMotion(in MotionEvent event);
+    boolean setTouchPassThrough(boolean enabled, String packageName);
+    boolean isTouchPassThroughEnabled();
     String getDiagnostics();
     void destroy();
 }

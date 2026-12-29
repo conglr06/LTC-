@@ -111,6 +111,7 @@ class OverlayControlService : Service() {
         KeyMapRuntimeBus.setAimSensY(prefs.getFloat(KEY_AIM_SENS_Y, 1.20f))
         KeyMapRuntimeBus.setMouseAccel(prefs.getInt(KEY_MOUSE_ACCEL, 6))
         KeyMapRuntimeBus.setAdsSensMultiplier(prefs.getFloat(KEY_ADS_MULT, 0.65f))
+        KeyMapRuntimeBus.setTouchPassThroughEnabled(prefs.getBoolean(KEY_TOUCH_PASSTHROUGH, true))
 
         createNotificationChannel()
         ShizukuInputEngine.init()
@@ -299,10 +300,13 @@ class OverlayControlService : Service() {
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            // Keep strictly under Android 12+ max obscuring opacity (0.8f) so touches pass straight through
+            alpha = 0.78f
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -318,7 +322,10 @@ class OverlayControlService : Service() {
             updateNodesLayerTouchability()
             return
         }
-        val frame = FrameLayout(this)
+        val frame = FrameLayout(this).apply {
+            isClickable = false
+            isFocusable = false
+        }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -327,6 +334,7 @@ class OverlayControlService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            alpha = nodesWindowAlpha()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -340,14 +348,22 @@ class OverlayControlService : Service() {
     private fun nodesWindowFlags(): Int {
         val base = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
         return if (editMode) base else base or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+    }
+
+    private fun nodesWindowAlpha(): Float {
+        if (editMode) return 0.96f
+        return if (KeyMapRuntimeBus.touchPassThroughEnabled.value) 0.78f else 0.92f
     }
 
     private fun updateNodesLayerTouchability() {
         val frame = nodesLayer ?: return
+        frame.isClickable = editMode
         val lp = frame.layoutParams as WindowManager.LayoutParams
         lp.flags = nodesWindowFlags()
+        lp.alpha = nodesWindowAlpha()
         runCatching { windowManager.updateViewLayout(frame, lp) }
     }
 
@@ -581,7 +597,7 @@ class OverlayControlService : Service() {
                     )
                 )
             })
-            pill.addView(toolbarAction(if (editMode) "✓ Xong" else "✎ Sửa", if (editMode) colEmerald else colAmber) {
+            pill.addView(toolbarAction(if (editMode) "⊙ Xuyên" else "✎ Sửa", if (editMode) colEmerald else colAmber) {
                 editMode = !editMode
                 selectedNodeId = null
                 dismissPopup()
@@ -590,6 +606,7 @@ class OverlayControlService : Service() {
                 if (!editMode) {
                     persistCurrentScheme(silent = true)
                     mapper?.setScheme(currentScheme)
+                    Toast.makeText(this, "Đã bật chạm xuyên lớp phủ", Toast.LENGTH_SHORT).show()
                 }
                 renderNodes()
                 renderToolbarContent()
@@ -694,6 +711,26 @@ class OverlayControlService : Service() {
                     if (!nowEnabled) mapper?.releaseAll()
                     KeyMapRuntimeBus.setMappingEnabled(nowEnabled)
                     openSettingsPanel()
+                },
+                onToggleTouchPassThrough = {
+                    val next = !KeyMapRuntimeBus.touchPassThroughEnabled.value
+                    KeyMapRuntimeBus.setTouchPassThroughEnabled(next)
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit().putBoolean(KEY_TOUCH_PASSTHROUGH, next).apply()
+                    updateNodesLayerTouchability()
+                    scope.launch(Dispatchers.IO) {
+                        val applied = ShizukuUserServiceClient.setTouchPassThrough(next, packageName)
+                        scope.launch(Dispatchers.Main.immediate) {
+                            val msg = if (next) {
+                                if (applied) "Shizuku: Đã bật chạm xuyên lớp phủ"
+                                else "Đã hạ độ mờ ≤78% để chạm xuyên (hãy bật Shizuku)"
+                            } else {
+                                "Đã tắt chạm xuyên lớp phủ"
+                            }
+                            Toast.makeText(this@OverlayControlService, msg, Toast.LENGTH_SHORT).show()
+                            openSettingsPanel()
+                        }
+                    }
                 },
                 onAimSensXChanged = { v ->
                     KeyMapRuntimeBus.setAimSensX(v)
@@ -970,5 +1007,6 @@ class OverlayControlService : Service() {
         private const val KEY_AIM_SENS_Y = "aim_sens_y"
         private const val KEY_MOUSE_ACCEL = "mouse_accel"
         private const val KEY_ADS_MULT = "ads_mult"
+        private const val KEY_TOUCH_PASSTHROUGH = "touch_passthrough"
     }
 }

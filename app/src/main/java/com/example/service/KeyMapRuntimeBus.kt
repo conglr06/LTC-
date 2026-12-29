@@ -71,6 +71,14 @@ object KeyMapRuntimeBus {
     private val _adsSensMultiplier = MutableStateFlow(0.65f)
     val adsSensMultiplier: StateFlow<Float> = _adsSensMultiplier.asStateFlow()
 
+    /** User toggle for Shizuku touch pass-through (disables Android 12+ untrusted touch blocking). */
+    private val _touchPassThroughEnabled = MutableStateFlow(true)
+    val touchPassThroughEnabled: StateFlow<Boolean> = _touchPassThroughEnabled.asStateFlow()
+
+    /** Live status confirming Shizuku shell applied block_untrusted_touches=0. */
+    private val _touchPassThroughActive = MutableStateFlow(false)
+    val touchPassThroughActive: StateFlow<Boolean> = _touchPassThroughActive.asStateFlow()
+
     fun setOverlayRunning(running: Boolean) { _overlayRunning.value = running }
     fun setMappingEnabled(enabled: Boolean) { _mappingEnabled.value = enabled }
     fun setActiveScheme(scheme: KeymapScheme?) { _activeScheme.value = scheme }
@@ -93,4 +101,6 @@ object KeyMapRuntimeBus {
     fun setAimSensY(sens: Float) { _aimSensY.value = sens.coerceIn(0.2f, 4.0f) }
     fun setMouseAccel(accel: Int) { _mouseAccel.value = accel.coerceIn(0, 10) }
     fun setAdsSensMultiplier(mult: Float) { _adsSensMultiplier.value = mult.coerceIn(0.25f, 1.5f) }
+    fun setTouchPassThroughEnabled(enabled: Boolean) { _touchPassThroughEnabled.value = enabled }
+    fun setTouchPassThroughActive(active: Boolean) { _touchPassThroughActive.value = active }
 }

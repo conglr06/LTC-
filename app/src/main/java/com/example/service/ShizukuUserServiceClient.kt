@@ -26,6 +26,9 @@ object ShizukuUserServiceClient {
 
     private var eventCount = 0L
 
+    @Volatile
+    private var targetPackageName: String? = null
+
     private var onKeyHandler: ((String, Boolean) -> Unit)? = null
     private var onMouseDeltaHandler: ((Int, Int) -> Unit)? = null
     private var onMouseWheelHandler: ((Int) -> Unit)? = null
@@ -66,6 +69,12 @@ object ShizukuUserServiceClient {
             bound = true
             runCatching {
                 svc.registerCallback(callbackStub)
+                if (KeyMapRuntimeBus.touchPassThroughEnabled.value) {
+                    val active = svc.setTouchPassThrough(true, targetPackageName)
+                    KeyMapRuntimeBus.setTouchPassThroughActive(active)
+                } else {
+                    KeyMapRuntimeBus.setTouchPassThroughActive(svc.isTouchPassThroughEnabled)
+                }
                 svc.startReader()
                 KeyMapRuntimeBus.setEngineError(null)
                 Log.i(TAG, "UserService connected: ${svc.diagnostics}")
@@ -90,6 +99,7 @@ object ShizukuUserServiceClient {
         onMouseDelta: (Int, Int) -> Unit,
         onMouseWheel: (Int) -> Unit
     ): Boolean {
+        targetPackageName = context.packageName
         onKeyHandler = onKey
         onMouseDeltaHandler = onMouseDelta
         onMouseWheelHandler = onMouseWheel
@@ -97,6 +107,10 @@ object ShizukuUserServiceClient {
         if (isBound()) {
             runCatching {
                 service?.registerCallback(callbackStub)
+                if (KeyMapRuntimeBus.touchPassThroughEnabled.value) {
+                    val active = service?.setTouchPassThrough(true, targetPackageName) ?: false
+                    KeyMapRuntimeBus.setTouchPassThroughActive(active)
+                }
                 service?.startReader()
             }
             return true
@@ -110,7 +124,7 @@ object ShizukuUserServiceClient {
                 .daemon(false)
                 .processNameSuffix("kmshell")
                 .debuggable(false)
-                .version(2)
+                .version(3)
                 .tag("keymap_shell_svc")
             userArgs = args
             Shizuku.bindUserService(args, connection)
@@ -118,6 +132,15 @@ object ShizukuUserServiceClient {
         }.onFailure {
             Log.w(TAG, "bindUserService failed", it)
             KeyMapRuntimeBus.setEngineError("UserService không khởi chạy được: ${it.javaClass.simpleName}")
+        }.getOrDefault(false)
+    }
+
+    fun setTouchPassThrough(enabled: Boolean, packageName: String? = targetPackageName): Boolean {
+        val svc = service ?: return false
+        return runCatching {
+            val ok = svc.setTouchPassThrough(enabled, packageName)
+            KeyMapRuntimeBus.setTouchPassThroughActive(ok)
+            ok
         }.getOrDefault(false)
     }
 

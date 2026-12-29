@@ -392,6 +392,7 @@ object PandaOverlayPanels {
         engineError: String?,
         onSchemeChanged: (KeymapScheme) -> Unit,
         onToggleMapping: () -> Unit,
+        onToggleTouchPassThrough: () -> Unit,
         onAimSensXChanged: (Float) -> Unit,
         onAimSensYChanged: (Float) -> Unit,
         onMouseAccelChanged: (Int) -> Unit,
@@ -465,10 +466,25 @@ object PandaOverlayPanels {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, dp(ctx, 8))
         }
+        val ptEnabled = KeyMapRuntimeBus.touchPassThroughEnabled.value
+        val ptActive = KeyMapRuntimeBus.touchPassThroughActive.value
         clearRow.addView(
             pillChip(
                 ctx = ctx,
-                label = if (nodeCount > 0) "Xóa hết nút ($nodeCount → 0)" else "Đang trống (0 nút)",
+                label = if (ptEnabled) {
+                    if (ptActive) "Xuyên lớp phủ (Shizuku): BẬT" else "Xuyên lớp phủ: BẬT (≤78%)"
+                } else {
+                    "Xuyên lớp phủ: TẮT"
+                },
+                textColor = if (ptEnabled) colEmerald else colMuted,
+                bgColor = if (ptEnabled) colCardActive else colCard,
+                strokeColor = if (ptEnabled) colEmerald else colOutline
+            ) { onToggleTouchPassThrough() }
+        )
+        clearRow.addView(
+            pillChip(
+                ctx = ctx,
+                label = if (nodeCount > 0) "Xóa ($nodeCount)" else "0 nút",
                 textColor = if (nodeCount > 0) colCrimson else colMuted,
                 strokeColor = if (nodeCount > 0) colCrimson else colOutline
             ) {
@@ -617,6 +633,15 @@ object PandaOverlayPanels {
             setTextColor(statusColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.DEFAULT_BOLD
+        })
+        statusBox.addView(TextView(ctx).apply {
+            val ptText = if (KeyMapRuntimeBus.touchPassThroughActive.value) "Đã mở (Shizuku)"
+            else if (KeyMapRuntimeBus.touchPassThroughEnabled.value) "Đang bật (alpha ≤78%)"
+            else "Đang tắt"
+            text = "Chạm xuyên lớp phủ: $ptText"
+            setTextColor(if (KeyMapRuntimeBus.touchPassThroughEnabled.value) colEmerald else colMuted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.8f)
+            setPadding(0, dp(ctx, 2), 0, 0)
         })
         statusBox.addView(TextView(ctx).apply {
             text = "Chỉ nhận cáp OTG ngoài (USB) • Bỏ qua phím ảo máy"
