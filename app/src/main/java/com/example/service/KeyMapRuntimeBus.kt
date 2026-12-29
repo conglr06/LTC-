@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Shared in-process state bus synchronizing MainActivity, ShizukuInputEngine,
- * and OverlayControlService without expensive IPC overhead.
+ * ShizukuKeyMouseReader, and OverlayControlService.
  */
 object KeyMapRuntimeBus {
 
@@ -27,6 +27,7 @@ object KeyMapRuntimeBus {
     private val _foregroundPackage = MutableStateFlow<String?>(null)
     val foregroundPackage: StateFlow<String?> = _foregroundPackage.asStateFlow()
 
+    /** true = Aim/Pan/Shoot locked (cursor hidden), false = Cursor Mode (custom mouse arrow visible). */
     private val _aimLocked = MutableStateFlow(false)
     val aimLocked: StateFlow<Boolean> = _aimLocked.asStateFlow()
 
@@ -39,6 +40,21 @@ object KeyMapRuntimeBus {
     private val _shizukuGranted = MutableStateFlow(false)
     val shizukuGranted: StateFlow<Boolean> = _shizukuGranted.asStateFlow()
 
+    private val _readerActive = MutableStateFlow(false)
+    val readerActive: StateFlow<Boolean> = _readerActive.asStateFlow()
+
+    private val _readerEventCount = MutableStateFlow(0L)
+    val readerEventCount: StateFlow<Long> = _readerEventCount.asStateFlow()
+
+    private val _engineError = MutableStateFlow<String?>(null)
+    val engineError: StateFlow<String?> = _engineError.asStateFlow()
+
+    private val _otgMouseConnected = MutableStateFlow(false)
+    val otgMouseConnected: StateFlow<Boolean> = _otgMouseConnected.asStateFlow()
+
+    private val _cursorSpeed = MutableStateFlow(1.65f)
+    val cursorSpeed: StateFlow<Float> = _cursorSpeed.asStateFlow()
+
     fun setOverlayRunning(running: Boolean) { _overlayRunning.value = running }
     fun setMappingEnabled(enabled: Boolean) { _mappingEnabled.value = enabled }
     fun setActiveScheme(scheme: KeymapScheme?) { _activeScheme.value = scheme }
@@ -50,4 +66,11 @@ object KeyMapRuntimeBus {
         _shizukuRunning.value = running
         _shizukuGranted.value = granted
     }
+    fun setReaderState(active: Boolean, eventCount: Long = _readerEventCount.value) {
+        _readerActive.value = active
+        _readerEventCount.value = eventCount
+    }
+    fun setEngineError(error: String?) { _engineError.value = error }
+    fun setOtgMouseConnected(connected: Boolean) { _otgMouseConnected.value = connected }
+    fun setCursorSpeed(speed: Float) { _cursorSpeed.value = speed.coerceIn(0.6f, 3.5f) }
 }

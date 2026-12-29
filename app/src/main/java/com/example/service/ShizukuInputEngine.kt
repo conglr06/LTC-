@@ -17,25 +17,38 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuBinderWrapper
+import rikka.shizuku.ShizukuRemoteProcess
 import rikka.shizuku.SystemServiceHelper
 import java.lang.reflect.Method
 
 /**
- * Sole cross-app touch injector powered by Shizuku (shell uid=2000).
- * Injects low-latency MotionEvents directly via IInputManager.injectInputEvent without AccessibilityService.
+ * Multi-touch cross-app touch injector and shell process bridge powered by Shizuku (uid=2000).
+ * Tracks up to 10 simultaneous virtual fingers so WASD + Aim + Fire + Jump work concurrently.
  */
 object ShizukuInputEngine {
 
     private const val TAG = "ShizukuInputEngine"
     const val REQ_CODE_SHIZUKU = 4109
+    private const val MAX_POINTERS = 10
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val pointerLock = Any()
+
+    // Active simultaneous virtual fingers keyed by logical pointerId (0..9)
+    private val activePointers = LinkedHashMap<Int, Pair<Float, Float>>()
+    private var gestureDownTime: Long = 0L
 
     @Volatile
     private var iInputManager: Any? = null
 
     @Volatile
     private var injectMethod: Method? = null
+
+    @Volatile
+    private var injectParamCount: Int = 2
+
+    @Volatile
+    private var newProcessMethod: Method? = null
 
     @Volatile
     private var listenersRegistered = false
@@ -51,14 +64,21 @@ object ShizukuInputEngine {
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         iInputManager = null
         injectMethod = null
+        synchronized(pointerLock) { activePointers.clear() }
         KeyMapRuntimeBus.setShizukuState(running = false, granted = false)
+        KeyMapRuntimeBus.setEngineError("Shizuku đã ngắt kết nối")
     }
 
     private val permissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         if (requestCode == REQ_CODE_SHIZUKU) {
             val granted = grantResult == PackageManager.PERMISSION_GRANTED
             KeyMapRuntimeBus.setShizukuState(running = isBinderAlive(), granted = granted)
-            if (granted) ensureInputManager()
+            if (granted) {
+                KeyMapRuntimeBus.setEngineError(null)
+                ensureInputManager()
+            } else {
+                KeyMapRuntimeBus.setEngineError("Bạn chưa cấp quyền Shizuku")
+            }
         }
     }
 
@@ -92,10 +112,14 @@ object ShizukuInputEngine {
         val alive = isBinderAlive()
         val granted = alive && isPermissionGranted()
         KeyMapRuntimeBus.setShizukuState(running = alive, granted = granted)
-        if (granted) ensureInputManager()
+        if (granted) {
+            ensureInputManager()
+        } else if (!alive) {
+            KeyMapRuntimeBus.setEngineError("Shizuku chưa chạy")
+        }
     }
 
-    /** Returns true if a permission dialog was launched, false if Shizuku daemon is not running. */
+    /** Returns true if a permission dialog was launched or already granted, false if Shizuku daemon is offline. */
     fun requestPermission(): Boolean {
         if (!isBinderAlive()) {
             refreshState()
@@ -111,50 +135,186 @@ object ShizukuInputEngine {
         }.getOrDefault(false)
     }
 
+    /** Runs a shell command through Shizuku (uid=2000) via Shizuku 13.1.5 reflection. */
+    fun runShellCommand(command: Array<String>): ShizukuRemoteProcess? {
+        if (!isReady()) return null
+        return runCatching {
+            val method = newProcessMethod ?: Shizuku::class.java.getDeclaredMethod(
+                "newProcess",
+                Array<String>::class.java,
+                Array<String>::class.java,
+                String::class.java
+            ).apply {
+                isAccessible = true
+                newProcessMethod = this
+            }
+            method.invoke(null, command, null, null) as? ShizukuRemoteProcess
+        }.onFailure {
+            Log.w(TAG, "Shizuku.newProcess failed", it)
+            KeyMapRuntimeBus.setEngineError("Không mở được shell Shizuku: ${it.message}")
+        }.getOrNull()
+    }
+
     private fun ensureInputManager(): Boolean {
         if (iInputManager != null && injectMethod != null) return true
         if (!isReady()) return false
         return runCatching {
-            val rawBinder: IBinder = SystemServiceHelper.getSystemService("input") ?: return false
+            val rawBinder: IBinder = SystemServiceHelper.getSystemService("input")
+                ?: throw IllegalStateException("input service null")
             val wrapped = ShizukuBinderWrapper(rawBinder)
             val stubClass = Class.forName("android.hardware.input.IInputManager\$Stub")
             val asInterface = stubClass.getMethod("asInterface", IBinder::class.java)
-            val service = asInterface.invoke(null, wrapped) ?: return false
-            val method = service.javaClass.getMethod(
-                "injectInputEvent",
-                InputEvent::class.java,
-                Int::class.javaPrimitiveType
-            )
+            val service = asInterface.invoke(null, wrapped)
+                ?: throw IllegalStateException("IInputManager.asInterface returned null")
+
+            // Support standard 2-arg (InputEvent, int) and OEM 3-arg (InputEvent, int, int)
+            val method2 = runCatching {
+                service.javaClass.getMethod(
+                    "injectInputEvent",
+                    InputEvent::class.java,
+                    Int::class.javaPrimitiveType
+                )
+            }.getOrNull()
+            if (method2 != null) {
+                injectMethod = method2
+                injectParamCount = 2
+            } else {
+                val method3 = service.javaClass.getMethod(
+                    "injectInputEvent",
+                    InputEvent::class.java,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType
+                )
+                injectMethod = method3
+                injectParamCount = 3
+            }
             iInputManager = service
-            injectMethod = method
+            KeyMapRuntimeBus.setEngineError(null)
             true
         }.onFailure {
             Log.w(TAG, "Failed binding IInputManager through Shizuku", it)
+            KeyMapRuntimeBus.setEngineError("Lỗi kết nối cảm ứng: ${it.message}")
         }.getOrDefault(false)
     }
 
-    private fun injectMotionEvent(action: Int, x: Float, y: Float, downTime: Long): Boolean {
-        if (!ensureInputManager()) return false
+    private fun dispatchMotion(action: Int, downTime: Long, snapshot: List<Pair<Int, Pair<Float, Float>>>): Boolean {
+        if (snapshot.isEmpty() || !ensureInputManager()) return false
         return runCatching {
-            val now = SystemClock.uptimeMillis()
-            val event = MotionEvent.obtain(downTime, now, action, x, y, 0).apply {
-                source = InputDevice.SOURCE_TOUCHSCREEN
+            val count = snapshot.size
+            val props = Array(count) { i ->
+                MotionEvent.PointerProperties().apply {
+                    id = snapshot[i].first
+                    toolType = MotionEvent.TOOL_TYPE_FINGER
+                }
             }
-            val result = injectMethod?.invoke(iInputManager, event, 0) as? Boolean ?: false
+            val coords = Array(count) { i ->
+                val (px, py) = snapshot[i].second
+                MotionEvent.PointerCoords().apply {
+                    x = px
+                    y = py
+                    pressure = 1.0f
+                    size = 0.05f
+                }
+            }
+            val now = SystemClock.uptimeMillis()
+            val event = MotionEvent.obtain(
+                downTime,
+                now,
+                action,
+                count,
+                props,
+                coords,
+                0, // metaState
+                0, // buttonState
+                1f, // xPrecision
+                1f, // yPrecision
+                0, // deviceId
+                0, // edgeFlags
+                InputDevice.SOURCE_TOUCHSCREEN,
+                0 // flags
+            )
+            // Mode 0 = INJECT_INPUT_EVENT_MODE_ASYNC (non-blocking)
+            val res = if (injectParamCount == 2) {
+                injectMethod?.invoke(iInputManager, event, 0) as? Boolean ?: false
+            } else {
+                injectMethod?.invoke(iInputManager, event, 0, -1) as? Boolean ?: false
+            }
             event.recycle()
-            result
+            if (!res) {
+                KeyMapRuntimeBus.setEngineError("Hệ thống từ chối bơm chạm (injectInputEvent=false)")
+            }
+            res
         }.onFailure {
-            Log.w(TAG, "injectInputEvent error", it)
+            Log.w(TAG, "injectMotion failed", it)
+            KeyMapRuntimeBus.setEngineError("Lỗi bơm chạm: ${it.javaClass.simpleName}")
         }.getOrDefault(false)
     }
 
-    fun tryInjectTap(px: Float, py: Float, durationMs: Long = 40L): Boolean {
-        if (!ensureInputManager()) return false
-        val downTime = SystemClock.uptimeMillis()
-        if (!injectMotionEvent(MotionEvent.ACTION_DOWN, px, py, downTime)) return false
+    /** Multi-touch finger down for a logical pointerId (0..9). */
+    fun pointerDown(pointerId: Int, px: Float, py: Float): Boolean {
+        val id = pointerId.coerceIn(0, MAX_POINTERS - 1)
+        val (action, downTime, snapshot) = synchronized(pointerLock) {
+            val wasEmpty = activePointers.isEmpty()
+            if (wasEmpty) {
+                gestureDownTime = SystemClock.uptimeMillis()
+            }
+            val alreadyDown = activePointers.containsKey(id)
+            activePointers[id] = px to py
+            val list = activePointers.entries.map { it.key to it.value }
+            val index = list.indexOfFirst { it.first == id }
+            val act = when {
+                alreadyDown -> MotionEvent.ACTION_MOVE
+                wasEmpty -> MotionEvent.ACTION_DOWN
+                else -> MotionEvent.ACTION_POINTER_DOWN or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+            }
+            Triple(act, gestureDownTime, list)
+        }
+        return dispatchMotion(action, downTime, snapshot)
+    }
+
+    /** Multi-touch finger move for an already active pointerId (0..9). */
+    fun pointerMove(pointerId: Int, px: Float, py: Float): Boolean {
+        val id = pointerId.coerceIn(0, MAX_POINTERS - 1)
+        val (downTime, snapshot) = synchronized(pointerLock) {
+            if (!activePointers.containsKey(id)) return false
+            activePointers[id] = px to py
+            gestureDownTime to activePointers.entries.map { it.key to it.value }
+        }
+        return dispatchMotion(MotionEvent.ACTION_MOVE, downTime, snapshot)
+    }
+
+    /** Multi-touch finger up for a logical pointerId (0..9). */
+    fun pointerUp(pointerId: Int): Boolean {
+        val id = pointerId.coerceIn(0, MAX_POINTERS - 1)
+        val payload = synchronized(pointerLock) {
+            if (!activePointers.containsKey(id)) return false
+            val listBefore = activePointers.entries.map { it.key to it.value }
+            val index = listBefore.indexOfFirst { it.first == id }
+            val downTime = gestureDownTime
+            val action = if (listBefore.size == 1) {
+                MotionEvent.ACTION_UP
+            } else {
+                MotionEvent.ACTION_POINTER_UP or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+            }
+            activePointers.remove(id)
+            Triple(action, downTime, listBefore)
+        }
+        return dispatchMotion(payload.first, payload.second, payload.third)
+    }
+
+    /** Safely lifts every active virtual finger (e.g. when toggling F1 cursor or stopping overlay). */
+    fun releaseAllPointers() {
+        val ids = synchronized(pointerLock) { activePointers.keys.toList() }
+        for (id in ids) {
+            pointerUp(id)
+        }
+    }
+
+    fun tryInjectTap(px: Float, py: Float, durationMs: Long = 40L, pointerId: Int = 8): Boolean {
+        if (!pointerDown(pointerId, px, py)) return false
         scope.launch {
-            delay(durationMs.coerceIn(15L, 400L))
-            injectMotionEvent(MotionEvent.ACTION_UP, px, py, downTime)
+            delay(durationMs.coerceIn(18L, 400L))
+            pointerUp(pointerId)
         }
         return true
     }
@@ -164,22 +324,19 @@ object ShizukuInputEngine {
         y1: Float,
         x2: Float,
         y2: Float,
-        durationMs: Long = 160L
+        durationMs: Long = 160L,
+        pointerId: Int = 7
     ): Boolean {
-        if (!ensureInputManager()) return false
-        val downTime = SystemClock.uptimeMillis()
-        if (!injectMotionEvent(MotionEvent.ACTION_DOWN, x1, y1, downTime)) return false
+        if (!pointerDown(pointerId, x1, y1)) return false
         scope.launch {
-            val steps = (durationMs / 16L).toInt().coerceIn(4, 24)
+            val steps = (durationMs / 14L).toInt().coerceIn(4, 24)
             val stepDelay = (durationMs / steps).coerceAtLeast(8L)
             for (i in 1..steps) {
                 val t = i.toFloat() / steps.toFloat()
-                val cx = x1 + (x2 - x1) * t
-                val cy = y1 + (y2 - y1) * t
-                injectMotionEvent(MotionEvent.ACTION_MOVE, cx, cy, downTime)
+                pointerMove(pointerId, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
                 delay(stepDelay)
             }
-            injectMotionEvent(MotionEvent.ACTION_UP, x2, y2, downTime)
+            pointerUp(pointerId)
         }
         return true
     }
@@ -201,15 +358,15 @@ object ShizukuInputEngine {
                     val sx = w * (step.x / 100f)
                     val sy = h * (step.y / 100f)
                     when (step.type) {
-                        MacroStepType.TAP -> tryInjectTap(sx, sy, step.durationMs.coerceIn(20L, 400L))
+                        MacroStepType.TAP -> tryInjectTap(sx, sy, step.durationMs.coerceIn(20L, 400L), pointerId = 9)
                         MacroStepType.SWIPE -> {
                             val ex = w * (step.endX / 100f)
                             val ey = h * (step.endY / 100f)
-                            tryInjectSwipe(sx, sy, ex, ey, step.durationMs.coerceIn(40L, 800L))
+                            tryInjectSwipe(sx, sy, ex, ey, step.durationMs.coerceIn(40L, 800L), pointerId = 9)
                         }
                         MacroStepType.WAIT -> Unit
                         MacroStepType.KEY -> if (step.x > 0f || step.y > 0f) {
-                            tryInjectTap(sx, sy, 45L)
+                            tryInjectTap(sx, sy, 45L, pointerId = 9)
                         }
                     }
                 }

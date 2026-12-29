@@ -173,7 +173,7 @@ fun GamesScreen(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Đã nhận OTG: $otgSummary",
+                        text = "Đã nhận OTG: $otgSummary • F1 bật/tắt chuột",
                         style = MaterialTheme.typography.labelMedium,
                         color = SignalEmerald,
                         maxLines = 1,

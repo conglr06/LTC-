@@ -124,6 +124,19 @@ object PermissionUtils {
         return if (parts.isEmpty()) null else parts.joinToString(" + ")
     }
 
+    /** Returns true only when a real physical USB/OTG/BT mouse is connected (ignores virtual devices). */
+    fun hasConnectedOtgMouse(context: Context): Boolean {
+        val im = context.getSystemService(Context.INPUT_SERVICE) as? InputManager ?: return false
+        for (id in im.inputDeviceIds) {
+            val dev = im.getInputDevice(id) ?: continue
+            if (dev.isVirtual) continue
+            if ((dev.sources and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) {
+                return true
+            }
+        }
+        return false
+    }
+
     fun startOverlayService(
         context: Context,
         schemeId: String? = null,
